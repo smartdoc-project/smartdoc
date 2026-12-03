@@ -1,0 +1,10 @@
+// 2. Les 5 fichiers les plus lents (durée de traitement de bout en bout par le worker)
+// Source : métrique personnalisée smartdoc.processing_ms, dimension file_name (worker, membre 3)
+customMetrics
+| where timestamp > ago(7d) and name == "smartdoc.processing_ms"
+| extend fichier = tostring(customDimensions["file_name"])
+| summarize duree_max_ms = round(max(valueMax), 1),
+            duree_moyenne_ms = round(sum(valueSum) / sum(valueCount), 1),
+            traitements = sum(valueCount)
+          by fichier
+| top 5 by duree_max_ms desc

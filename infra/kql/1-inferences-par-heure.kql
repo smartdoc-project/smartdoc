@@ -1,0 +1,10 @@
+// 1. Nombre d'inférences par heure (7 derniers jours)
+// Source : métrique personnalisée smartdoc.inferences émise par l'API (voir docs/observabilite.md)
+customMetrics
+| where timestamp > ago(7d) and name == "smartdoc.inferences"
+| summarize inferences = sum(valueSum) by bin(timestamp, 1h)
+| order by timestamp asc
+| render timechart
+// Variante sans métrique personnalisée : appels réussis à /predict
+// requests | where timestamp > ago(7d) and name has "/predict" and success
+// | summarize inferences = count() by bin(timestamp, 1h) | render timechart
