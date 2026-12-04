@@ -1,39 +1,43 @@
 from torch import nn
 
+from architectures.blocks import NAFBlock
+
 
 class Decoder(nn.Module):
+    # Mirror of the encoder: spatial latent -> (B, out_channels, H, W).
     def __init__(
         self,
         out_channels=1,
-        in_channels=(128, 64, 32, 16),
-        latent_dim=256,
-        image_size=128,
+        in_channels=(128, 64, 32),
+        blocks=(4, 2, 1),
+        latent_channels=8,
     ):
         super().__init__()
-        self.initial_channels = in_channels[0]
-        self.spatial_size = image_size // (2 ** len(in_channels))
-        self.out_features = in_channels[0] * self.spatial_size**2
-        self.target_channels = in_channels[1:] + (out_channels,)
-        self.projection = nn.Linear(
-            in_features=latent_dim, out_features=self.out_features
+        self.projection = nn.Conv2d(
+            latent_channels, in_channels[0], kernel_size=3, padding=1
         )
-
-        self.convs = nn.ModuleList()
-
-        for in_ch, out_ch in zip(in_channels, self.target_channels):
-            self.convs.append(
-                nn.ConvTranspose2d(
-                    in_ch, out_ch, kernel_size=3, stride=2, output_padding=1, padding=1
-                )
-            )
-        self.activation = nn.LeakyReLU(negative_slope=0.01)
-        self.output_activation = nn.Sigmoid()
+        self.target_channels = in_channels[1:] + (out_channels,)
+        self.stages = nn.ModuleList()
+        for channels, target, count in zip(in_channels, self.target_channels, blocks):
+            layers = [NAFBlock(channels) for _ in range(count)]
+            # Sub-pixel upsampling (conv to 4x channels then PixelShuffle) avoids the
+            # checkerboard artifacts of ConvTranspose2d (arXiv 1609.05158).
+            layers += [
+                nn.Conv2d(
+                    channels,
+                    target * 4,
+                    kernel_size=3 if target == out_channels else 1,
+                    padding="same",
+                ),
+                nn.PixelShuffle(2),
+            ]
+            self.stages.append(nn.Sequential(*layers))
 
     def forward(self, z):
-        z = self.projection(z)
-        z = self.activation(z)
-        z = z.reshape((-1, self.initial_channels, self.spatial_size, self.spatial_size))
-        for conv in self.convs[:-1]:
-            z = self.activation(conv(z))
-        z = self.output_activation(self.convs[-1](z))
-        return z
+        z = self.projection(z)  # (B,latent_channels,16,16) -> (B,128,16,16)
+        for stage in self.stages:
+            z = stage(z)  # ... -> (B,1,128,128)
+        # Clip to [0, 1] but let the gradient through unchanged (straight-through).
+        # A sigmoid only reaches the white background (1.0) with huge logits: it then
+        # saturates, the gradient vanishes and training gets stuck on blank pages.
+        return z + (z.clamp(0, 1) - z).detach()

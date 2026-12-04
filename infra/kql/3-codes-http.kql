@@ -1,0 +1,6 @@
+// 3. Répartition des codes HTTP par service (API Container Apps et Function App)
+requests
+| where timestamp > ago(7d)
+| summarize requetes = count() by service = cloud_RoleName, code_http = resultCode
+| order by service asc, requetes desc
+| render columnchart

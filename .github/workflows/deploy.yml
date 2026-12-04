@@ -1,0 +1,89 @@
+# Déploiement continu vers Azure, sans aucun secret Azure stocké dans GitHub.
+# Se déclenche quand la CI a réussi sur main (donc quand l'image ghcr.io/...:<SHA> existe),
+# attend l'approbation d'un relecteur (environnement GitHub "production"),
+# se connecte à Azure par OIDC (identité managée attribuée par l'utilisateur),
+# met à jour Container Apps, vérifie GET /version, puis déploie la Function App.
+#
+# Secrets GitHub (identifiants non sensibles) : AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+# Variables GitHub (Settings > Secrets and variables > Actions > Variables) :
+#   AZURE_RG (rg-projet-smartdoc), ACA_NAME (api-smartdoc), FUNC_NAME (func-smartdoc)
+name: Deploy
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:      # redéploiement manuel du commit courant de main
+
+permissions:
+  id-token: write         # demander le jeton OIDC à GitHub
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Déployer en production
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    # Le sujet fédéré de l'identité Azure doit être : repo:smartdoc-project/smartdoc:environment:production
+    environment: production
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      IMAGE: ghcr.io/${{ github.repository }}/api
+      RG: ${{ vars.AZURE_RG }}
+      ACA: ${{ vars.ACA_NAME }}
+      FUNC: ${{ vars.FUNC_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Connexion à Azure (OIDC, aucun mot de passe)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Mettre à jour l'API (Container Apps)
+        run: |
+          az containerapp update -n "$ACA" -g "$RG" --image "$IMAGE:$SHA" -o none
+          echo "Nouvelle image : $IMAGE:$SHA"
+
+      - name: Vérifier que GET /version renvoie le nouveau commit
+        run: |
+          FQDN=$(az containerapp show -n "$ACA" -g "$RG" --query properties.configuration.ingress.fqdn -o tsv)
+          # L'application peut être à 0 réplica : le premier appel subit un démarrage à froid
+          for _ in $(seq 1 20); do
+            if curl -fsS --max-time 30 "https://$FQDN/version" -o version.json && grep -q "$SHA" version.json; then
+              cat version.json; echo; echo "API de production à jour : https://$FQDN"
+              echo "### API déployée : https://$FQDN/version" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "La production ne renvoie pas le commit $SHA"; cat version.json || true; exit 1
+
+      - name: Préparer le paquet Functions (requirements.txt depuis uv.lock)
+        id: functions
+        run: |
+          if [ ! -f functions/function_app.py ]; then
+            echo "functions/function_app.py absent : déploiement des Functions ignoré"
+            echo "present=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          pip install "uv==0.11.*"
+          (cd functions && uv export --frozen --no-dev --no-hashes --no-emit-project -o requirements.txt)
+          echo "present=true" >> "$GITHUB_OUTPUT"
+
+      - name: Déployer la Function App (Flex Consumption)
+        if: steps.functions.outputs.present == 'true'
+        uses: Azure/functions-action@v1
+        with:
+          app-name: ${{ vars.FUNC_NAME }}
+          package: functions
+          sku: flexconsumption
+          remote-build: true

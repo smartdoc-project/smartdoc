@@ -7,3 +7,7 @@ __pycache__/
 .ruff_cache/
 local.settings.json
 data/
+runs/
+
+# Configuration locale de l'infrastructure (noms de ressources, e-mail)
+infra/config.env

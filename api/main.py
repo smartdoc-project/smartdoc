@@ -1,5 +1,6 @@
 import base64
 import io
+import os
 import time
 
 from fastapi import FastAPI, HTTPException
@@ -9,7 +10,8 @@ from schemas import PredictRequest, PredictResponse
 
 app = FastAPI(title = "SmartDoc API")
 
-API_VERSION = "0.1.0"
+API_VERSION = os.getenv("APP_VERSION", "0.1.0")  # injecté par la CI (Dockerfile)
+GIT_SHA = os.getenv("GIT_SHA", "local")  # commit déployé, preuve du déploiement continu
 MODEL_VERSION = "mock"
 MAX_COTE = 2048 #pixels a ajuster 
 stats = {"appels": 0, "temps_total_ms": 0.0}
@@ -21,7 +23,7 @@ def health():
 
 @app.get("/version")
 def version():
-    return {"api_version": API_VERSION, "models": {"ae": MODEL_VERSION}}
+    return {"api_version": API_VERSION, "commit": GIT_SHA, "models": {"ae": MODEL_VERSION}}
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(req: PredictRequest):

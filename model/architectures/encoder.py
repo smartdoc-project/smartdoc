@@ -1,31 +1,40 @@
 from torch import nn
 
+from architectures.blocks import NAFBlock
+
 
 class Encoder(nn.Module):
+    # Fully convolutional: (B, 1, H, W) -> spatial latent (B, latent_channels, H/f, W/f)
+    # with f = 2 ** len(out_channels). Each latent vector only describes its own region
+    # of the page, so any image size that is a multiple of f can be encoded.
     def __init__(
         self,
         in_channels=1,
-        out_channels=(16, 32, 64, 128),
-        latent_dim=256,
-        image_size=128,
+        out_channels=(32, 64, 128),
+        blocks=(1, 2, 4),
+        latent_channels=8,
     ):
         super().__init__()
-        self.convs = nn.ModuleList()
-        for out_ch in out_channels:
-            self.convs.append(
-                nn.Conv2d(in_channels, out_ch, kernel_size=3, stride=2, padding=1)
-            )
-            in_channels = out_ch
-        self.activation = nn.LeakyReLU(negative_slope=0.01)
-        self.projection = nn.Linear(
-            in_features=(
-                out_channels[-1] * (image_size // 2 ** len(out_channels)) ** 2
-            ),
-            out_features=latent_dim,
+        # PixelUnshuffle moves 2x2 pixels to channels: halves the resolution without losing information.
+        self.stem = nn.Sequential(
+            nn.PixelUnshuffle(2),
+            nn.Conv2d(in_channels * 4, out_channels[0], kernel_size=3, padding=1),
         )
+        self.stages = nn.ModuleList()
+        for index, (channels, count) in enumerate(zip(out_channels, blocks)):
+            layers = [NAFBlock(channels) for _ in range(count)]
+            if index + 1 < len(out_channels):
+                # Strided 2x2 convolution: learned downsampling.
+                layers.append(
+                    nn.Conv2d(
+                        channels, out_channels[index + 1], kernel_size=2, stride=2
+                    )
+                )
+            self.stages.append(nn.Sequential(*layers))
+        self.projection = nn.Conv2d(out_channels[-1], latent_channels, kernel_size=1)
 
     def forward(self, x):
-        for conv in self.convs:
-            x = self.activation(conv(x))
-        x = x.flatten(start_dim=1)  # (B,128,8,8) -> (B,8192)
-        return self.projection(x)  # (B,8192) -> (B, latent_dim)
+        x = self.stem(x)  # (B,1,128,128) -> (B,32,64,64)
+        for stage in self.stages:
+            x = stage(x)  # ... -> (B,128,16,16)
+        return self.projection(x)  # (B,128,16,16) -> (B,latent_channels,16,16)
