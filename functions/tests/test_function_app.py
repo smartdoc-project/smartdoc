@@ -1,9 +1,6 @@
-"""Câblage de la Function App : trois fonctions, bons déclencheurs, connexions par identité."""
-
 import function_app
 
 
-# get_functions() ne peut être appelé qu'une fois par application : on le fait au chargement du module.
 _BINDINGS = {f.get_function_name(): {b.type: b for b in f.get_bindings()}
              for f in function_app.app.get_functions()}
 

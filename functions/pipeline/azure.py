@@ -1,10 +1,3 @@
-"""Adaptateurs Azure : Blob Storage, Cosmos DB (ou Table Storage) et API d'inférence.
-
-Authentification par identité managée (DefaultAzureCredential) : aucune clé, aucune chaîne de
-connexion. Paramètres d'application fournis par infra/01-provision.sh (voir infra/README.md).
-Les clients sont créés une seule fois par processus et réutilisés entre les exécutions.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -28,9 +21,6 @@ def credential() -> DefaultAzureCredential:
     return DefaultAzureCredential()
 
 
-# ---------------------------------------------------------------- Blob Storage
-
-
 class AzureBlobStore:
     def __init__(self, account_url: str | None = None):
         account_url = account_url or os.environ.get("STORAGE__blobServiceUri") \
@@ -40,7 +30,6 @@ class AzureBlobStore:
     def download(self, container: str, name: str, etag: str) -> bytes:
         blob = self.service.get_blob_client(container, name)
         try:
-            # Condition If-Match : on lit exactement la version annoncée par le message.
             return blob.download_blob(etag=_quoted(etag), match_condition=MatchConditions.IfNotModified).readall()
         except ResourceModifiedError:
             log.warning("blob %s/%s modifié depuis l'ETag %s : recherche de la version d'origine",
@@ -48,7 +37,6 @@ class AzureBlobStore:
         except ResourceNotFoundError:
             log.warning("blob %s/%s introuvable : recherche dans les versions", container, name)
 
-        # Versionnage activé sur le compte (01-provision.sh) : la version d'origine garde son ETag.
         version_id = self._find_version(container, name, etag)
         if version_id is None:
             raise BlobChanged(f"{container}/{name} : version {etag} introuvable")
@@ -74,9 +62,6 @@ class AzureBlobStore:
 
 def _quoted(etag: str) -> str:
     return f'"{clean_etag(etag)}"'
-
-
-# ---------------------------------------------------------------- Cosmos DB
 
 
 class CosmosRecordStore:
@@ -105,9 +90,6 @@ class CosmosRecordStore:
         return [public_view(i) for i in items]
 
 
-# ---------------------------------------------------------------- Table Storage (repli USE_COSMOS=false)
-
-
 class TableRecordStore:
     PARTITION = "inferences"
 
@@ -131,7 +113,6 @@ class TableRecordStore:
         self.table.upsert_entity(entity, mode=UpdateMode.REPLACE)
 
     def recent(self, limit: int) -> list[dict]:
-        # Volume faible (démonstration) : tri côté fonction.
         items = [dict(e) for e in self.table.list_entities()]
         items.sort(key=lambda e: e.get("processedAt", ""), reverse=True)
         return [public_view(i) for i in items[:limit]]
@@ -141,11 +122,7 @@ def record_store():
     return CosmosRecordStore() if os.environ.get("COSMOS_ENDPOINT") else TableRecordStore()
 
 
-# ---------------------------------------------------------------- API d'inférence
-
-
 class HttpInferenceApi:
-    """Client HTTP partagé ; timeout de lecture large pour absorber le démarrage à froid (0 réplica)."""
 
     def __init__(self, base_url: str | None = None, timeout: httpx.Timeout | None = None):
         self.client = httpx.Client(
@@ -164,7 +141,6 @@ class HttpInferenceApi:
         if response.status_code in (408, 429) or response.status_code >= 500:
             raise TransientError(f"API HTTP {response.status_code}")
         if response.status_code >= 400:
-            # Requête refusée (422 : image invalide...) : la rejouer donnerait le même résultat.
             raise PermanentError(f"API HTTP {response.status_code} : {response.text[:300]}")
         try:
             return response.json()

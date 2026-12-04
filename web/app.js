@@ -1,5 +1,3 @@
-// Tableau de bord SmartDoc : interroge GET /api/recent toutes les 30 s.
-// Toutes les données reçues sont insérées avec textContent (jamais innerHTML).
 "use strict";
 
 const REFRESH_MS = 30_000;
@@ -12,7 +10,6 @@ const $ = (id) => document.getElementById(id);
 let chart = null;
 let timer = null;
 
-// ---------------------------------------------------------------- formatage
 
 const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 });
@@ -42,7 +39,6 @@ function cssVar(name) {
   return getComputedStyle(document.querySelector(".viz-root")).getPropertyValue(name).trim();
 }
 
-// ---------------------------------------------------------------- rendu
 
 function cell(text, className) {
   const td = document.createElement("td");
@@ -97,10 +93,10 @@ function renderTiles(items) {
 }
 
 function renderChart(items) {
-  const done = items.filter((i) => i.status === "done").reverse(); // chronologique
+  const done = items.filter((i) => i.status === "done").reverse();
   $("chart-empty").hidden = done.length > 0;
   $("latency").hidden = done.length === 0;
-  if (!window.Chart) return; // CDN indisponible : la table reste la vue complète
+  if (!window.Chart) return;
 
   const labels = done.map((i) => i.fileName);
   const series = [
@@ -129,7 +125,7 @@ function renderChart(items) {
     options: {
       maintainAspectRatio: false,
       animation: false,
-      interaction: { mode: "index", intersect: false }, // un seul tooltip pour les deux séries
+      interaction: { mode: "index", intersect: false },
       scales: {
         x: { grid: { display: false }, border: { color: cssVar("--axis") },
              ticks: { color: ink, maxRotation: 0, autoSkip: true,
@@ -139,14 +135,13 @@ function renderChart(items) {
       },
       plugins: {
         legend: { position: "top", align: "start",
-                  labels: { color: ink, boxWidth: 18, boxHeight: 3 } }, // clé en trait, couleur de la série
+                  labels: { color: ink, boxWidth: 18, boxHeight: 3 } },
         tooltip: { callbacks: { label: (c) => ` ${ms(c.parsed.y)}  ${c.dataset.label}` } },
       },
     },
   });
 }
 
-// ---------------------------------------------------------------- actualisation
 
 async function refresh() {
   clearTimeout(timer);

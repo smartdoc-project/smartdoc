@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Publie le tableau de bord dans le conteneur $web du compte de stockage (site statique).
-# Génère config.js avec l'URL de la Function App (aucun secret : /api/recent est en lecture seule).
-# Usage, depuis la racine du dépôt, connecté à Azure : bash web/deploy.sh
 set -euo pipefail
 source "$(dirname "$0")/../infra/config.env"
 

@@ -1,9 +1,3 @@
-"""Orchestration du dispatcher et du worker, indépendante d'Azure.
-
-Les dépendances (stockage, base, API) sont injectées : en production les adaptateurs de
-``pipeline.azure``, dans les tests des doublures en mémoire.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -20,37 +14,31 @@ from .validation import check_metadata, validate
 
 log = logging.getLogger("smartdoc.pipeline")
 
-MAX_DEQUEUE_COUNT = 5  # doit rester égal à extensions.queues.maxDequeueCount dans host.json
-
-
-# ---------------------------------------------------------------- erreurs
+MAX_DEQUEUE_COUNT = 5
 
 
 class PermanentError(Exception):
-    """Une reprise ne changerait rien : on enregistre l'échec et on acquitte le message."""
+    ...
 
 
 class TransientError(Exception):
-    """Échec potentiellement passager : on laisse la file redélivrer le message."""
+    ...
 
 
 class BlobChanged(Exception):
-    """Le blob n'a plus l'ETag attendu et la version d'origine est introuvable."""
+    ...
 
 
 class BlobMissing(Exception):
-    """Le blob n'existe plus."""
-
-
-# ---------------------------------------------------------------- ports
+    ...
 
 
 class BlobStore(Protocol):
     def download(self, container: str, name: str, etag: str) -> bytes:
-        """Contenu de la version ``etag`` du blob. Lève BlobChanged ou BlobMissing."""
+        ...
 
     def upload(self, container: str, name: str, data: bytes, content_type: str) -> None:
-        """Écrit (ou écrase) un blob."""
+        ...
 
 
 class RecordStore(Protocol):
@@ -63,15 +51,11 @@ class RecordStore(Protocol):
 
 class InferenceApi(Protocol):
     def predict(self, request_id: str, image_base64: str) -> dict:
-        """Appelle POST /predict. Lève PermanentError (4xx) ou TransientError (réseau, 5xx)."""
-
-
-# ---------------------------------------------------------------- dispatcher
+        ...
 
 
 def dispatch(subject: str, data: dict, event_time: str | None, blobs: BlobStore,
              records: RecordStore) -> QueueMessage | None:
-    """Traite un événement BlobCreated. Renvoie le message à publier, ou None (rejet / ignoré)."""
     name = models.blob_name_from_subject(subject)
     etag = models.clean_etag(str(data.get("eTag", "")))
     size = data.get("contentLength")
@@ -82,14 +66,12 @@ def dispatch(subject: str, data: dict, event_time: str | None, blobs: BlobStore,
 
     early = check_metadata(name, size)
     if early is not None and (size is None or size > 50 * 1024 * 1024):
-        # trop gros pour être recopié : on écrit seulement le motif
         _reject(name, etag, size, uploaded_at, early.reason, None, blobs, records)
         return None
 
     try:
         content = blobs.download(models.INPUT_CONTAINER, name, etag)
     except BlobChanged:
-        # Une version plus récente a été déposée entre-temps : elle déclenche son propre événement.
         log.warning("dispatcher: %s a changé depuis l'événement (ETag %s), événement ignoré", name, etag)
         return None
     except BlobMissing:
@@ -122,9 +104,6 @@ def _reject(name: str, etag: str, size: int | None, uploaded_at: str, reason: st
         rejectedPath=f"{models.REJECTED_CONTAINER}/{name}.reason.json", **dims))
 
 
-# ---------------------------------------------------------------- worker
-
-
 @dataclass
 class WorkerOutcome:
     record: InferenceRecord
@@ -133,13 +112,6 @@ class WorkerOutcome:
 
 def process_message(msg: QueueMessage, dequeue_count: int, blobs: BlobStore, records: RecordStore,
                     api: InferenceApi) -> WorkerOutcome:
-    """Traite un message. Ne retourne qu'une fois TOUT persisté (le message est alors acquitté).
-
-    - doublon (même nom + même ETag déjà traité) : rien n'est refait ;
-    - erreur permanente : statut ``error`` enregistré, message acquitté ;
-    - erreur passagère : exception propagée (reprise), statut ``error`` enregistré à la dernière
-      tentative juste avant le passage en poison queue.
-    """
     start = time.perf_counter()
     doc_id = models.document_id(msg.blob_name, msg.etag)
 
@@ -166,7 +138,7 @@ def process_message(msg: QueueMessage, dequeue_count: int, blobs: BlobStore, rec
                         MAX_DEQUEUE_COUNT, msg.blob_name, exc)
         raise
 
-    records.upsert(record)  # en dernier : le statut done implique des fichiers déjà écrits
+    records.upsert(record)
     return WorkerOutcome(record)
 
 

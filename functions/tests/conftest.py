@@ -1,5 +1,3 @@
-"""Doublures en mémoire des ports du pipeline (Blob, base, API)."""
-
 import base64
 import io
 
@@ -18,7 +16,7 @@ def png_bytes(size=(64, 64), fmt="PNG") -> bytes:
 
 class FakeBlobs:
     def __init__(self):
-        self.versions: dict[tuple[str, str], list[tuple[str, bytes]]] = {}  # (container, name) -> [(etag, data)]
+        self.versions: dict[tuple[str, str], list[tuple[str, bytes]]] = {}
         self.uploads: dict[tuple[str, str], bytes] = {}
         self.upload_count = 0
 

@@ -1,5 +1,3 @@
-"""Scénarios de fiabilité demandés au membre 3 : valide, invalide, doublon, erreur persistante."""
-
 import json
 
 import pytest
@@ -19,9 +17,6 @@ def event(name, etag="0x8ABC123", size=None, data=None):
 
 def message(name="facture_001.png", etag="0x8ABC123", size=1000):
     return QueueMessage(blob_name=name, etag=etag, size_bytes=size, timestamp=UPLOADED)
-
-
-# ---------------------------------------------------------------- contrats
 
 
 def test_message_de_file_aller_retour():
@@ -44,9 +39,6 @@ def test_cle_stable_et_sensible_a_la_version():
 
 def test_nom_depuis_le_sujet_event_grid():
     assert models.blob_name_from_subject(SUBJECT.format("dossier/a.png")) == "dossier/a.png"
-
-
-# ---------------------------------------------------------------- dispatcher
 
 
 def test_dispatch_valide_publie_un_message(blobs, records):
@@ -76,13 +68,9 @@ def test_dispatch_image_corrompue(blobs, records):
 
 
 def test_dispatch_ignore_un_evenement_perime(blobs, records):
-    """Le fichier a été remplacé avant validation : la nouvelle version a son propre événement."""
     blobs.put("input", "a.png", png_bytes(), "0xNEW")
     assert dispatch(*event("a.png", "0xOLD", size=100), UPLOADED, blobs, records) is None
     assert records.items == {} and blobs.upload_count == 0
-
-
-# ---------------------------------------------------------------- worker : cas nominal
 
 
 def test_worker_traite_et_persiste(blobs, records, api):
@@ -107,7 +95,7 @@ def test_worker_doublon_ne_retraite_pas(blobs, records, api):
     process_message(message(), 1, blobs, records, api)
     uploads, upserts = blobs.upload_count, records.upserts
 
-    outcome = process_message(message(), 1, blobs, records, api)  # redélivrance du même message
+    outcome = process_message(message(), 1, blobs, records, api)
     assert outcome.duplicate
     assert api.calls == 1 and blobs.upload_count == uploads and records.upserts == upserts
 
@@ -123,7 +111,6 @@ def test_nouvelle_version_n_est_pas_un_doublon(blobs, records, api):
 
 
 def test_worker_lit_la_version_d_origine(blobs, records, api):
-    """Le blob a été écrasé après la mise en file : on traite la version annoncée, pas la nouvelle."""
     original, nouveau = png_bytes((64, 64)), png_bytes((96, 96))
     blobs.put("input", "a.png", original, "0x1")
     blobs.put("input", "a.png", nouveau, "0x2")
@@ -131,12 +118,9 @@ def test_worker_lit_la_version_d_origine(blobs, records, api):
     assert blobs.uploads[("output", "a.png/0x1/restored.png")] == original
 
 
-# ---------------------------------------------------------------- worker : erreurs
-
-
 def test_version_introuvable_echec_definitif_sans_reprise(blobs, records, api):
     blobs.put("input", "a.png", png_bytes(), "0x2")
-    outcome = process_message(message("a.png", "0x1"), 1, blobs, records, api)  # ne lève pas : acquitté
+    outcome = process_message(message("a.png", "0x1"), 1, blobs, records, api)
     assert outcome.record.status == "error" and "introuvable" in outcome.record.reason
     assert api.calls == 0
 
@@ -153,12 +137,12 @@ def test_erreur_passagere_relancee_pour_reprise(blobs, records, down_api):
     for attempt in range(1, MAX_DEQUEUE_COUNT):
         with pytest.raises(TransientError):
             process_message(message("a.png", "0x1"), attempt, blobs, records, down_api)
-        assert records.items == {}  # rien n'est enregistré avant la dernière tentative
+        assert records.items == {}
 
 
 def test_erreur_persistante_poison_queue(blobs, records, down_api):
     blobs.put("input", "a.png", png_bytes(), "0x1")
-    with pytest.raises(TransientError):  # la file transfère alors le message en poison queue
+    with pytest.raises(TransientError):
         process_message(message("a.png", "0x1"), MAX_DEQUEUE_COUNT, blobs, records, down_api)
     (record,) = records.items.values()
     assert record["status"] == "error" and "poison" in record["reason"] and record["attempts"] == 5
@@ -189,9 +173,6 @@ def test_max_dequeue_aligne_sur_host_json():
 
     host = json.loads((Path(__file__).parents[1] / "host.json").read_text(encoding="utf-8"))
     assert host["extensions"]["queues"]["maxDequeueCount"] == core.MAX_DEQUEUE_COUNT
-
-
-# ---------------------------------------------------------------- recent
 
 
 def test_recent_tri_et_limite(records):

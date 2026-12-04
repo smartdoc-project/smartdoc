@@ -1,5 +1,3 @@
-"""Validation d'un document déposé dans ``input/`` (fonction dispatcher)."""
-
 from __future__ import annotations
 
 import io
@@ -8,13 +6,10 @@ from dataclasses import dataclass
 from PIL import Image, UnidentifiedImageError
 
 ALLOWED_EXTENSIONS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
-# L'API limite image_base64 à 4 000 000 caractères : 3 000 000 octets bruts au maximum.
 MAX_BYTES = 3_000_000
 MIN_BYTES = 1
-# Aligné sur MAX_COTE de l'API (api/main.py).
 MAX_SIDE = 2048
 MIN_SIDE = 16
-# Protection contre les « bombes de décompression » : au-delà, Pillow lève une erreur.
 Image.MAX_IMAGE_PIXELS = MAX_SIDE * MAX_SIDE * 2
 
 
@@ -37,7 +32,6 @@ def extension_of(blob_name: str) -> str:
 
 
 def check_metadata(blob_name: str, size_bytes: int | None) -> Validation | None:
-    """Vérifications sans télécharger le fichier. Renvoie un rejet, ou None si tout va bien."""
     ext = extension_of(blob_name)
     if ext not in ALLOWED_EXTENSIONS:
         return Validation.reject(f"extension non acceptée ({ext or 'aucune'}) : PNG ou JPEG attendu")
@@ -50,7 +44,6 @@ def check_metadata(blob_name: str, size_bytes: int | None) -> Validation | None:
 
 
 def validate(blob_name: str, data: bytes) -> Validation:
-    """Validation complète : extension, taille, format réel, dimensions et décodabilité."""
     early = check_metadata(blob_name, len(data))
     if early is not None:
         return early
@@ -69,7 +62,7 @@ def validate(blob_name: str, data: bytes) -> Validation:
                 return Validation.reject(
                     f"dimensions trop petites ({width}x{height} < {MIN_SIDE} px)",
                     format=fmt, width=width, height=height)
-            img.load()  # décode réellement les pixels : détecte les fichiers tronqués
+            img.load()
     except (UnidentifiedImageError, Image.DecompressionBombError):
         return Validation.reject("image non décodable")
     except (OSError, SyntaxError, ValueError) as exc:
