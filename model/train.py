@@ -21,7 +21,7 @@ from torch.utils.data import DataLoader
 
 from architectures.autoencoder import AutoEncoder
 from datasets.document import DocumentDataset, PageDataset
-from metrics import gradients, psnr, ssim, text_psnr
+from metrics import gradients, ssim
 
 RUNS = Path(__file__).resolve().parent / "runs"
 
@@ -60,26 +60,30 @@ def restoration_loss(
 
 @torch.no_grad()
 def evaluate(model, loader, device) -> dict:
+    # PSNR from the mean squared error of the whole set: the mean of per-patch PSNR
+    # is dominated by blank patches restored exactly (infinite PSNR, capped at 100 dB).
+    # Text PSNR uses the squared error around the ink only, also over the whole set.
     model.eval()
-    values = {
-        key: []
-        for key in (
-            "psnr",
-            "ssim",
-            "text_psnr",
-            "input_psnr",
-            "input_ssim",
-            "input_text_psnr",
-        )
-    }
+    sums = {key: 0.0 for key in ("mse", "ssim", "text_error", "text_pixels")}
+    sums |= {f"input_{key}": 0.0 for key in sums}
+    count = 0
     for noisy, clean in loader:
         noisy, clean = noisy.to(device), clean.to(device)
         restored = model(noisy).float().clamp(0, 1)
+        ink = max_pool2d((clean < 0.7).float(), 5, stride=1, padding=2)
         for prefix, image in (("", restored), ("input_", noisy)):
-            values[prefix + "psnr"].append(psnr(image, clean))
-            values[prefix + "ssim"].append(ssim(image, clean))
-            values[prefix + "text_psnr"].append(text_psnr(image, clean))
-    return {key: torch.cat(value).nanmean().item() for key, value in values.items()}
+            error = (image - clean).pow(2)
+            sums[prefix + "mse"] += error.flatten(1).mean(1).sum().item()
+            sums[prefix + "ssim"] += ssim(image, clean).sum().item()
+            sums[prefix + "text_error"] += (error * ink).sum().item()
+            sums[prefix + "text_pixels"] += ink.sum().item()
+        count += len(noisy)
+    metrics = {}
+    for prefix in ("", "input_"):
+        metrics[prefix + "psnr"] = 10 * math.log10(count / sums[prefix + "mse"])
+        metrics[prefix + "ssim"] = sums[prefix + "ssim"] / count
+        metrics[prefix + "text_psnr"] = 10 * math.log10(sums[prefix + "text_pixels"] / sums[prefix + "text_error"])
+    return metrics
 
 
 def load_model(path: Path, device="cpu") -> AutoEncoder:
