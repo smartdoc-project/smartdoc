@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmartDoc · Tableau de bord</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"
+          integrity="sha384-vsrfeLOOY6KuIYKDlmVH5UiBmgIdB1oEf7p01YgWHuqmOHfZr374+odEv96n9tNC"
+          crossorigin="anonymous" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<div class="viz-root">
+  <header class="top">
+    <div>
+      <h1>SmartDoc</h1>
+      <p class="subtitle">Restauration de documents numérisés : 20 derniers traitements</p>
+    </div>
+    <div class="refresh" aria-live="polite">
+      <span id="state" class="state">Chargement…</span>
+      <span id="updated" class="muted"></span>
+      <button id="reload" type="button">Actualiser</button>
+    </div>
+  </header>
+
+  <section class="tiles" aria-label="Indicateurs">
+    <div class="tile"><span class="tile-label">Traités</span><span class="tile-value" id="t-done">–</span></div>
+    <div class="tile"><span class="tile-label">Rejetés</span><span class="tile-value" id="t-rejected">–</span></div>
+    <div class="tile"><span class="tile-label">En erreur</span><span class="tile-value" id="t-error">–</span></div>
+    <div class="tile"><span class="tile-label">Modèle seul, médiane</span><span class="tile-value" id="t-model">–</span></div>
+    <div class="tile"><span class="tile-label">Dépôt → résultat, médiane</span><span class="tile-value" id="t-e2e">–</span></div>
+  </section>
+
+  <section class="card">
+    <h2>Latence des derniers traitements réussis</h2>
+    <p class="muted small">Du plus ancien au plus récent. L'écart entre les deux courbes correspond au réseau, au
+      démarrage à froid de l'API et au pré/post-traitement.</p>
+    <div class="chart-box"><canvas id="latency" role="img"
+         aria-label="Latence en millisecondes de l'appel API et du modèle seul, par document"></canvas></div>
+    <p id="chart-empty" class="muted empty" hidden>Aucun traitement réussi pour l'instant.</p>
+  </section>
+
+  <section class="card">
+    <h2>Historique</h2>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Traité le</th>
+            <th scope="col">Fichier</th>
+            <th scope="col">Statut</th>
+            <th scope="col">Modèle</th>
+            <th scope="col" class="num">Entrée</th>
+            <th scope="col" class="num">Sortie</th>
+            <th scope="col" class="num">Modèle seul</th>
+            <th scope="col" class="num">Appel API</th>
+            <th scope="col" class="num">Dépôt → résultat</th>
+            <th scope="col">Détail</th>
+          </tr>
+        </thead>
+        <tbody id="rows"><tr><td colspan="10" class="muted">Chargement…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="muted small">
+    Actualisation automatique toutes les 30 s · source : <code id="source"></code> ·
+    métadonnées uniquement, les images restent privées dans le stockage.
+  </footer>
+</div>
+</body>
+</html>
