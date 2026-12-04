@@ -1,0 +1,121 @@
+# Intégration continue : lint (Ruff), tests (pytest), construction et publication de l'image API sur GHCR.
+# - Pull request / autre branche : lint + tests + build de l'image (sans publication).
+# - Push sur main : idem + publication sur ghcr.io, étiquetée version + SHA. deploy.yml prend ensuite le relais.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.11.*"
+  IMAGE: ghcr.io/${{ github.repository }}/api   # ghcr.io/smartdoc-project/smartdoc/api
+
+jobs:
+  lint:
+    name: Lint (Ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - name: Ruff (configuration dans ruff.toml)
+        run: ruff check --output-format=github .
+
+  test-api:
+    name: Tests API (pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "uv==${UV_VERSION}"
+      - name: Installer les dépendances figées (uv.lock)
+        run: uv sync --frozen
+      - run: uv run pytest -q
+
+  test-functions:
+    name: Tests Functions (pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: functions
+    steps:
+      - uses: actions/checkout@v4
+      # Les étapes suivantes ne tournent que lorsque le membre 3 aura ajouté des tests dans functions/tests/
+      - uses: actions/setup-python@v5
+        if: hashFiles('functions/tests/**/*.py') != ''
+        with:
+          python-version: "3.12"
+      - if: hashFiles('functions/tests/**/*.py') != ''
+        run: |
+          pip install "uv==${UV_VERSION}"
+          uv sync --frozen
+          uv run pytest -q
+
+  build-image:
+    name: Image Docker (build + GHCR)
+    needs: [lint, test-api]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # publier sur ghcr.io avec le GITHUB_TOKEN (aucun secret à créer)
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Calculer les étiquettes (version de api/pyproject.toml + SHA du commit)
+        id: meta
+        run: |
+          VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('api/pyproject.toml','rb'))['project']['version'])")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Image : $IMAGE:$VERSION et $IMAGE:$GITHUB_SHA"
+
+      - name: Construire l'image
+        run: |
+          docker build \
+            --build-arg APP_VERSION=${{ steps.meta.outputs.version }} \
+            --build-arg GIT_SHA="$GITHUB_SHA" \
+            -t "$IMAGE:$GITHUB_SHA" \
+            -t "$IMAGE:${{ steps.meta.outputs.version }}" \
+            api/
+
+      - name: Vérifier la taille de l'image (< 500 Mo)
+        run: |
+          SIZE=$(docker image inspect "$IMAGE:$GITHUB_SHA" --format '{{.Size}}')
+          echo "Taille de l'image : $((SIZE / 1024 / 1024)) Mo"
+          test "$SIZE" -lt 524288000
+
+      - name: Test de fumée (HEALTHCHECK, /version, utilisateur non root)
+        run: |
+          docker run -d --name api -p 8000:8000 "$IMAGE:$GITHUB_SHA"
+          for _ in $(seq 1 30); do
+            STATUS=$(docker inspect -f '{{.State.Health.Status}}' api)
+            [ "$STATUS" = "healthy" ] && break
+            sleep 2
+          done
+          docker inspect -f 'Santé : {{.State.Health.Status}} / utilisateur : {{.Config.User}}' api
+          curl -fsS http://localhost:8000/version | tee /tmp/version.json
+          grep -q "$GITHUB_SHA" /tmp/version.json
+          [ "$(docker inspect -f '{{.State.Health.Status}}' api)" = "healthy" ]
+
+      - name: Publier sur GHCR (main uniquement)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:${{ steps.meta.outputs.version }}"

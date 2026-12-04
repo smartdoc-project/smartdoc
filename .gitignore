@@ -8,3 +8,6 @@ __pycache__/
 local.settings.json
 data/
 runs/
+
+# Configuration locale de l'infrastructure (noms de ressources, e-mail)
+infra/config.env
