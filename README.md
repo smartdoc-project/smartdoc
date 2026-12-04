@@ -58,6 +58,14 @@ uv run --locked python evaluate.py runs/ae-c8/best.pt --data data/v3
 
 `train.py` utilise CUDA, MPS ou CPU. L'optimiseur est AdamW (β = 0,9/0,9), avec un warmup linéaire puis une décroissance cosinus, un clipping du gradient et une moyenne exponentielle (EMA) des poids. La validation calcule PSNR, SSIM et PSNR texte à intervalles réguliers. `runs/NOM/` contient `best.pt`, `last.pt` (reprise avec `--resume`), `metrics.jsonl` et `samples.png`. Sur CUDA, l'autocast bfloat16 est actif par défaut, et `--compile` est disponible. Pour deux DGX Spark (un GPU chacun), lancer sur chaque machine `torchrun --nnodes 2 --nproc-per-node 1 --node-rank 0|1 --master-addr IP_DU_NOEUD_0 --master-port 29500 train.py ...` : le batch est par processus, et chaque rang tire des crops différents. `evaluate.py` restaure les pages de test entières et les compare aux baselines (page dégradée, filtre médian 3 × 3) : PSNR, SSIM et PSNR texte, par profil, ainsi que la taille du latent et le temps par page.
 
+Export et intégration dans l'API :
+
+```bash
+uv run --locked python export.py runs/ae-c8/best.pt --version 1.0.0 --page data/v3/test/noisy/page_0001.png
+```
+
+`export.py` écrit `api/models/smartdoc_ae.onnx`. Le fichier accepte un batch, une hauteur et une largeur dynamiques, multiples du facteur 8. Ses métadonnées contiennent la version sémantique, le facteur et la configuration. L'export vérifie que ONNX Runtime donne la même sortie que PyTorch, sur des tuiles (écart inférieur à 1e-4) puis sur une page entière (au plus 1 niveau de gris). `model/inference.py` ne dépend que de numpy et onnxruntime, sans PyTorch, et peut donc être utilisé tel quel par l'API : `Restorer("models/smartdoc_ae.onnx").restore(page)` prend et renvoie une page `(H, W)` en `uint8`, découpée en tuiles de 256 avec recouvrement, et `restorer.version` fournit `model_version`. La première version (4 000 itérations) restaure une page A4 à 150 dpi en 2,7 s sur un seul thread d'Apple M5.
+
 Pour traiter une page, `restore_page` dans `model/architectures/page.py` découpe l'image à sa résolution d'origine, passe les patches par lots au modèle, puis fusionne les zones de recouvrement. Le modèle étant entièrement convolutif, la taille des tuiles doit seulement être un multiple du facteur de réduction (8 par défaut) ; des tuiles de 256 avec 32 pixels de recouvrement donnent plus de contexte que les crops d'entraînement de 128.
 
 ### Architecture du modèle

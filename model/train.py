@@ -15,7 +15,7 @@ import numpy as np
 import torch
 import torch.distributed as dist
 from PIL import Image
-from torch.nn.functional import l1_loss
+from torch.nn.functional import l1_loss, max_pool2d
 from torch.nn.parallel import DistributedDataParallel
 from torch.utils.data import DataLoader
 
@@ -36,12 +36,20 @@ def pick_device(name: str | None = None) -> torch.device:
     return torch.device("cpu")
 
 
-def restoration_loss(prediction, target, ssim_weight=0.0, edge_weight=0.5):
+def restoration_loss(
+    prediction, target, ssim_weight=0.0, edge_weight=0.5, ink_weight=0.0
+):
     # L1 rather than MSE (Zhao et al., arXiv 1511.08861): MSE converges to blank white
     # pages. The gradient term targets the edges of the characters, which L1/L2
     # regression tends to blur (DocDiff, arXiv 2305.03892). The (1 - SSIM) term of Zhao
     # et al. is optional: with weight 0.84 or 0.2 it made training diverge on our pages.
-    loss = (1 - ssim_weight) * l1_loss(prediction, target)
+    # ink_weight > 0 gives more weight to the pixels around the characters: on a page
+    # most pixels are blank paper, so plain L1 mostly rewards a clean background.
+    weight = 1.0
+    if ink_weight:
+        ink = max_pool2d((target < 0.7).float(), 5, stride=1, padding=2)
+        weight = 1 + ink_weight * ink
+    loss = (1 - ssim_weight) * (weight * (prediction - target).abs()).mean()
     if ssim_weight:
         loss = loss + ssim_weight * (1 - ssim(prediction, target).mean())
     if edge_weight:
@@ -132,6 +140,9 @@ def main():
     parser.add_argument("--ssim-weight", type=float, default=0.0)
     parser.add_argument("--edge-weight", type=float, default=0.5)
     parser.add_argument(
+        "--ink-weight", type=float, default=0.0, help="Extra L1 weight near the ink"
+    )
+    parser.add_argument(
         "--fresh", type=float, default=0.5, help="Share of re-degraded crops"
     )
     parser.add_argument(
@@ -150,6 +161,11 @@ def main():
         help="bfloat16 autocast (default on CUDA)",
     )
     parser.add_argument("--compile", action="store_true")
+    parser.add_argument(
+        "--channels-last",
+        action="store_true",
+        help="NHWC memory format (faster on CUDA)",
+    )
     parser.add_argument(
         "--resume", action="store_true", help="Continue from runs/NAME/last.pt"
     )
@@ -188,6 +204,10 @@ def main():
         decoder_blocks=args.decoder_blocks,
         levels=args.levels,
     ).to(device)
+    memory_format = (
+        torch.channels_last if args.channels_last else torch.contiguous_format
+    )
+    model = model.to(memory_format=memory_format)
     ema = copy.deepcopy(model).requires_grad_(False)
     optimizer = torch.optim.AdamW(
         parameter_groups(model, args.weight_decay), lr=args.lr, betas=(0.9, 0.9)
@@ -264,12 +284,16 @@ def main():
     model.train()
     started, seen = time.time(), 0
     for noisy, clean in loader:
-        noisy = noisy.to(device, non_blocking=True)
+        noisy = noisy.to(device, non_blocking=True, memory_format=memory_format)
         clean = clean.to(device, non_blocking=True)
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=amp):
             prediction = train_model(noisy)
         loss = restoration_loss(
-            prediction.float(), clean, args.ssim_weight, args.edge_weight
+            prediction.float(),
+            clean,
+            args.ssim_weight,
+            args.edge_weight,
+            args.ink_weight,
         )
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
