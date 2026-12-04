@@ -32,9 +32,33 @@ La restauration est la fonctionnalité minimale du produit. La compression est u
 
 L'équipe entraîne l'AE sur des couples `(image dégradée, image propre)` en niveaux de gris. Les documents propres proviennent de sources ouvertes dont la licence sera documentée, ou de documents synthétiques dont le texte et les mises en page sont générés localement.
 
-Dégradations initiales : bruit numérique, flou léger et contraste variable. Les taches peuvent être ajoutées ensuite. Les transformations sont reproductibles et peuvent être générées à la volée. Le dataset peut dépasser 80 Mo. La séparation entraînement/validation/test est réalisée par document source avant le découpage et les augmentations, afin d'éviter les fuites de données.
+Les dégradations suivent Augraphy/ShabbyPages et BSRGAN. Chaque page tire sa propre chaîne aléatoire en trois phases : encre (bavure, manque d'encre, transparence du verso), papier (texture, éclairage, ombre de bord, taches, pli, rouleaux sales, poussière), puis scanner (flou, rééchantillonnage et bruit dans un ordre aléatoire, contraste/gamma, binarisation fax, JPEG simple ou double). Six profils fixent la sévérité et les opérations imposées : `clean_scan`, `office_scan`, `photocopy`, `low_resolution`, `fax`, `damaged`. Aucune transformation géométrique n'est appliquée : les paires restent alignées au pixel. Les transformations sont reproductibles et peuvent être générées à la volée. Le dataset peut dépasser 80 Mo. La séparation entraînement/validation/test est réalisée par document source avant le découpage et les augmentations, afin d'éviter les fuites de données.
 
-Hypothèse initiale : patches de 128 × 128 pixels, un canal, normalisés dans [0, 1]. L'API accepte des images de dimensions bornées, les découpe si nécessaire et réassemble les sorties. La taille maximale réellement acceptée sera fixée après mesure sur le CPU cible. Les pages haute résolution ne sont pas une exigence de la première version : il ne faut pas écraser une page entière en 128 × 128 au risque de rendre le texte illisible.
+Le modèle reçoit des patches de 128 × 128 ou 256 × 256 pixels sur un canal, normalisés dans [0, 1]. Les patches sont découpés à la résolution de la page. L'API accepte des images de dimensions bornées, les découpe si nécessaire et réassemble les sorties. La taille maximale réellement acceptée sera fixée après mesure sur le CPU cible.
+
+Depuis `model/`, lancer `uv run --locked python -m datasets.generate` pour générer les factures, lettres, formulaires et contrats synthétiques dans `model/data/v3/` (600/60/60 pages par défaut, `--pages` pour changer, une page par processus avec `--workers`). Les pages varient : texte administratif aléatoire (`datasets/text.py`), quatre familles TeX Gyre (Termes, Heros, Bonum, Cursor, licence GUST), tailles et gris d'encre, une ou deux colonnes, tableaux avec ou sans filets, logos, tampons, signatures, cases à cocher et codes-barres. Chaque split contient les pages propres et dégradées, les patches alignés et un manifeste avec le texte et les paramètres de génération. Les patches font 256 × 256 par défaut. Utiliser `--patch-size 128 --output data/v3-128` pour une comparaison à résolution de page identique. Le dossier de sortie doit être nouveau.
+
+Pour importer des pages, placer les images dans `train/clean`, `val/clean` et `test/clean` sous un dossier source, puis passer `--source chemin --output chemin-sortie`. Garder toutes les pages d'un même document dans le même split. Si un dossier `noisy` existe pour ce split, chaque page doit y avoir un fichier aligné de même nom. Sinon, le générateur simule les dégradations sur la page source.
+
+Depuis `model/`, ces commandes importent un petit échantillon de [DESCAN-18K](https://huggingface.co/datasets/ENCLab/DESCAN-18K) et préparent ses patches. Le téléchargement conserve les splits officiels et lit les sections nécessaires des ZIP via HTTP Range.
+
+```bash
+python3 -m datasets.download_descan --pairs 8
+uv run --locked python -m datasets.generate --source data/descan-18k --output data/descan-patches
+```
+
+Si les archives `Train.zip`, `Valid.zip` et `Test.zip` sont déjà téléchargées, passer `--archives chemin`. Sur le Spark, ajouter `--pairs 0` pour extraire toutes les paires et choisir une destination avec `--output`.
+
+`DocumentDataset("val")` renvoie les patches fixes `(patch dégradé, patch propre)` de `patches.npy`, utilisés pour la validation et le test. Pour l'entraînement, `PageDataset("train")` découpe des crops aléatoires dans les pages entières. Les pages sont mises en cache dans `pages.npy` et mappées en mémoire par les workers. 80 % des crops sont centrés sur de l'encre, la moitié est re-dégradée à la volée avec un profil aléatoire, et 3 % sont des paires propre → propre. Chaque indice sert de graine, donc un entraînement est reproductible.
+
+```bash
+uv run --locked python train.py --data data/v3 --latent-channels 8 --name ae-c8
+uv run --locked python evaluate.py runs/ae-c8/best.pt --data data/v3
+```
+
+`train.py` utilise CUDA, MPS ou CPU. L'optimiseur est AdamW (β = 0,9/0,9), avec un warmup linéaire puis une décroissance cosinus, un clipping du gradient et une moyenne exponentielle (EMA) des poids. La validation calcule PSNR, SSIM et PSNR texte à intervalles réguliers. `runs/NOM/` contient `best.pt`, `last.pt` (reprise avec `--resume`), `metrics.jsonl` et `samples.png`. Sur CUDA, l'autocast bfloat16 est actif par défaut, et `--compile` est disponible. Pour deux DGX Spark (un GPU chacun), lancer sur chaque machine `torchrun --nnodes 2 --nproc-per-node 1 --node-rank 0|1 --master-addr IP_DU_NOEUD_0 --master-port 29500 train.py ...` : le batch est par processus, et chaque rang tire des crops différents. `evaluate.py` restaure les pages de test entières et les compare aux baselines (page dégradée, filtre médian 3 × 3) : PSNR, SSIM et PSNR texte, par profil, ainsi que la taille du latent et le temps par page.
+
+Pour traiter une page, `restore_page` dans `model/architectures/page.py` découpe l'image à sa résolution d'origine, passe les patches par lots au modèle, puis fusionne les zones de recouvrement. Le modèle étant entièrement convolutif, la taille des tuiles doit seulement être un multiple du facteur de réduction (8 par défaut) ; des tuiles de 256 avec 32 pixels de recouvrement donnent plus de contexte que les crops d'entraînement de 128.
 
 ### Architecture du modèle
 
@@ -48,11 +72,19 @@ flowchart TD
     Q -.-> F[Fichier binaire]
 ```
 
-L'architecture de référence est un petit encodeur convolutionnel suivi d'un décodeur symétrique. Le bottleneck les sépare : c'est le point le plus étroit du réseau, où se trouve le latent. Aucune connexion de saut ne contourne le bottleneck. Le latent doit suffire à reconstruire l'image, parce que l'extension compression n'enregistre que lui.
+L'architecture de référence est un encodeur convolutionnel suivi d'un décodeur symétrique. Le bottleneck les sépare : c'est le point le plus étroit du réseau, où se trouve le latent. Aucune connexion de saut ne contourne le bottleneck. Le latent doit suffire à reconstruire l'image, parce que l'extension compression n'enregistre que lui.
 
-Le modèle est un CNN (réseau convolutionnel) parce que les caractères, les contours et le bruit sont des structures locales. Un CNN léger est simple à entraîner, à exporter et à mesurer sur CPU. Le sujet n'impose pas ce choix.
+Le réseau est entièrement convolutif. Le latent est une grille `C × H/8 × W/8` (16 × 16 × C pour un patch de 128) au lieu d'un vecteur dense : chaque vecteur décrit sa zone de la page, toute taille multiple de 8 est acceptée, et le nombre de paramètres ne dépend plus de la taille des patches. La dimension du latent étudiée est `C` (`--latent-channels`, par exemple 4, 8 ou 16, soit 16×, 8× ou 4× moins de valeurs que de pixels).
 
-L'encodeur `E` calcule le latent `z = E(x_degrade)`, puis le décodeur `D` reconstruit `x_reconstruit = D(z)`. L'objectif initial est l'erreur quadratique moyenne (MSE) entre `x_reconstruit` et l'image propre. L'inférence est déterministe : la même image donne la même sortie, y compris quand le worker relance un traitement.
+- Les blocs sont ceux de NAFNet (arXiv 2204.04676) : LayerNorm par pixel, convolutions 1 × 1, convolution depthwise 3 × 3 et SimpleGate. La SCA est retirée : son pooling global rendrait la sortie d'un patch dépendante de toute l'image.
+- Le sous-échantillonnage se fait par PixelUnshuffle puis par des convolutions 2 × 2 de stride 2. Le suréchantillonnage se fait par convolution puis PixelShuffle (arXiv 1609.05158), ce qui évite le damier des ConvTranspose.
+- Le modèle travaille sur la densité d'encre `1 − x` : le papier vaut 0 et la capacité du réseau va aux caractères.
+- La sortie est bornée par un clamp straight-through. Une sigmoïde saturait sur le fond blanc et bloquait l'apprentissage.
+- `--levels L` active une quantification FSQ (arXiv 2309.15505) : le latent devient une grille d'entiers dans `[-(L-1)/2, (L-1)/2]`, directement sérialisable pour l'extension compression.
+
+Le modèle est un CNN (réseau convolutionnel) parce que les caractères, les contours et le bruit sont des structures locales. Un CNN léger est simple à entraîner, à exporter et à mesurer sur CPU.
+
+L'encodeur `E` calcule le latent `z = E(x_degrade)`, puis le décodeur `D` reconstruit `x_reconstruit = D(z)`. L'objectif est L1 entre `x_reconstruit` et l'image propre, plus un terme L1 sur les gradients horizontaux et verticaux (contours des caractères). Avec la MSE, l'ancien AE dense comme le nouveau convergeaient vers une page blanche ; un terme SSIM fort faisait diverger l'entraînement. L'inférence est déterministe : la même image donne la même sortie, y compris quand le worker relance un traitement.
 
 ### Évaluation
 
