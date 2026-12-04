@@ -1,5 +1,7 @@
 from typing import Literal
+
 from pydantic import BaseModel, Field
+
 MAX_IMAGE_B64 = 4_000_000   
 
 class PredictRequest(BaseModel):

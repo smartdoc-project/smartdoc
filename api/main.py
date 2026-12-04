@@ -2,9 +2,12 @@ import base64
 import io
 import os
 import time
+
 from fastapi import FastAPI, HTTPException
 from PIL import Image
+
 from schemas import PredictRequest, PredictResponse
+
 app = FastAPI(title = "SmartDoc API")
 
 API_VERSION = os.getenv("APP_VERSION", "0.1.0")  # injecté par la CI (Dockerfile)
@@ -28,7 +31,7 @@ def predict(req: PredictRequest):
     try:
         image = Image.open(io.BytesIO(base64.b64decode(req.image_base64, validate=True)))
         image.load()
-    except Exception:
+    except (ValueError, OSError):
         raise HTTPException(status_code=422, detail="image invalide")
 
     if image.format not in ("PNG", "JPEG") or max(image.size) > MAX_COTE:
