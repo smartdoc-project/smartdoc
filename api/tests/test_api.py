@@ -4,7 +4,7 @@ import io
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from main import app
+from main import MODEL_VERSION, app
 
 client = TestClient(app)
 
@@ -17,7 +17,7 @@ def test_predict_succes():
     reponse = client.post("/predict", json={
         "request_id": "doc-001", "model": "ae", "image_base64": image_base64()})
     assert reponse.status_code == 200
-    assert reponse.json()["model_version"] == "mock"
+    assert reponse.json()["model_version"] == MODEL_VERSION
 
 def test_predict_entree_invalide():
     reponse = client.post("/predict", json={

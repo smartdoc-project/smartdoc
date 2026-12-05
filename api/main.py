@@ -4,22 +4,32 @@ import os
 import time
 
 from fastapi import FastAPI, HTTPException
+import numpy as np
 from PIL import Image
 
+from inference import Restorer
 from schemas import PredictRequest, PredictResponse
 
 app = FastAPI(title = "SmartDoc API")
 
-API_VERSION = os.getenv("APP_VERSION", "0.1.0")  # injecté par la CI (Dockerfile)
-GIT_SHA = os.getenv("GIT_SHA", "local")  # commit déployé, preuve du déploiement continu
-MODEL_VERSION = "mock"
+API_VERSION = os.getenv("APP_VERSION", "0.1.0") 
+GIT_SHA = os.getenv("GIT_SHA", "local")  
+MODEL_PATH = os.getenv("MODEL_PATH", "models/smartdoc_ae.onnx")
+t_chargement = time.perf_counter()
+if os.path.exists(MODEL_PATH):
+    restorer = Restorer(MODEL_PATH)
+    MODEL_VERSION = restorer.version
+else:
+    restorer = None   
+    MODEL_VERSION = "mock"
+CHARGEMENT_MS = round((time.perf_counter() - t_chargement) * 1000, 2)
 MAX_COTE = 2048 #pixels a ajuster 
 stats = {"appels": 0, "temps_total_ms": 0.0}
 
 
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "model_loaded": restorer is not None, "model_load_ms": CHARGEMENT_MS}
 
 @app.get("/version")
 def version():
@@ -39,7 +49,10 @@ def predict(req: PredictRequest):
     image = image.convert("L")   
 
     t0 = time.perf_counter()
-    restauree = image
+    if restorer is not None:
+        restauree = Image.fromarray(restorer.restore(np.array(image)))
+    else:
+        restauree = image
     inference_ms = (time.perf_counter() - t0) * 1000
 
     buffer = io.BytesIO()
