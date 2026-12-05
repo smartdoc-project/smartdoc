@@ -27,7 +27,7 @@ GIT_SHA = os.getenv("GIT_SHA", "local")
 MODEL_PATH = os.getenv("MODEL_PATH", "models/smartdoc_ae.onnx")
 t_chargement = time.perf_counter()
 if os.path.exists(MODEL_PATH):
-    restorer = Restorer(MODEL_PATH)
+    restorer = Restorer(MODEL_PATH, threads=int(os.getenv("ORT_THREADS", "1")))  # 1 thread : 0,25 vCPU sur Azure
     MODEL_VERSION = restorer.version
 else:
     restorer = None   

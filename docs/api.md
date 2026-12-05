@@ -24,6 +24,7 @@ Le modèle est lu dans `api/models/smartdoc_ae.onnx` (produit par `model/export.
 | `APP_VERSION` | `0.1.0` | Version de l'API, injectée par la CI |
 | `GIT_SHA` | `local` | Commit déployé, injecté par la CI |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | absente | Active l'envoi de la télémétrie vers Application Insights (sur Azure uniquement) |
+| `ORT_THREADS` | `1` | Nombre de threads d'ONNX Runtime (1 recommandé avec 0,25 vCPU, voir Latence) |
 | `PORT` | `8000` | Port d'écoute dans le conteneur |
 
 ## Routes
@@ -127,9 +128,19 @@ Trois tests : succès (200), entrée invalide (422), corps absent (422). Ils pas
 
 ## Latence
 
+Mesures du 5 décembre 2026, modèle non entraîné (même architecture par défaut que l'AE de M1), page de texte synthétique.
+
 | Environnement | Image | `inference_ms` | `processing_ms` |
 | --- | --- | --- | --- |
-| PC local (Windows), modèle non entraîné | 640 × 896 | ≈ 370 ms | ≈ 385 ms |
-| Azure Container Apps (0,25 vCPU, 0,5 Gio) | à mesurer | à mesurer | à mesurer |
+| PC local (Windows), tous les cœurs | 640 × 896 | ≈ 370 ms | ≈ 385 ms |
+| Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **multi-thread** (défaut) | 640 × 896 | ≈ 56 000 – 61 000 ms | ≈ 60 000 – 64 000 ms |
+| Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 640 × 896 | ≈ 5 700 ms | ≈ 6 100 ms |
+| Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 1280 × 1792 | ≈ 23 700 ms | ≈ 24 600 ms |
+| Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 1448 × 2048 | ≈ 27 800 ms | ≈ 28 800 ms |
+| Azure Container Apps (0,25 vCPU, 0,5 Gio), mesure réelle | à confirmer | à confirmer | à confirmer |
 
-Le worker attend au plus 90 s une réponse. La taille maximale acceptée (`MAX_COTE` dans `main.py`) sera ajustée après la mesure sur Azure.
+Le conteneur Docker reproduit les limites de Container Apps (0,25 vCPU, 0,5 Gio). Le premier appel après le démarrage est plus lent (≈ 9 s pour 640 × 896).
+
+**Pourquoi 1 thread.** Par défaut, ONNX Runtime lance un thread par cœur visible de la machine hôte, alors que le conteneur n'a droit qu'à un quart de cœur : les threads se gênent et le système les freine en permanence. Avec un seul thread (`ORT_THREADS=1`, valeur par défaut de l'API), la restauration est environ 10 fois plus rapide (60 s → 6 s) et le chargement du modèle passe de 3,8 s à 0,2 s.
+
+**Conclusion.** Avec 1 thread, même une image de 2048 px est restaurée en moins de 30 s, sous le délai de 90 s du worker : `MAX_COTE = 2048` est conservé. Une page met tout de même plusieurs secondes : à prendre en compte pour la démonstration et le démarrage à froid (scale-to-zero). À confirmer sur Azure après déploiement, avec le modèle 1.0.0.
