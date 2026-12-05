@@ -10,6 +10,16 @@ from PIL import Image
 from inference import Restorer
 from schemas import PredictRequest, PredictResponse
 
+from azure.monitor.opentelemetry import configure_azure_monitor
+from opentelemetry import metrics
+
+if os.getenv("APPLICATIONINSIGHTS_CONNECTION_STRING"):   
+    configure_azure_monitor()
+
+meter = metrics.get_meter("smartdoc.api")
+inferences = meter.create_counter("smartdoc.inferences", unit="1")
+model_latency = meter.create_histogram("smartdoc.model_latency_ms", unit="ms")
+
 app = FastAPI(title = "SmartDoc API")
 
 API_VERSION = os.getenv("APP_VERSION", "0.1.0") 
@@ -42,9 +52,11 @@ def predict(req: PredictRequest):
         image = Image.open(io.BytesIO(base64.b64decode(req.image_base64, validate=True)))
         image.load()
     except (ValueError, OSError):
+        inferences.add(1, {"model": req.model, "model_version": MODEL_VERSION, "status": "error"})
         raise HTTPException(status_code=422, detail="image invalide")
 
     if image.format not in ("PNG", "JPEG") or max(image.size) > MAX_COTE:
+        inferences.add(1, {"model": req.model, "model_version": MODEL_VERSION, "status": "error"})
         raise HTTPException(status_code=422, detail="PNG ou JPEG de 2048 px maximum")
     image = image.convert("L")   
 
@@ -54,6 +66,9 @@ def predict(req: PredictRequest):
     else:
         restauree = image
     inference_ms = (time.perf_counter() - t0) * 1000
+    attrs = {"model": req.model, "model_version": MODEL_VERSION}
+    inferences.add(1, {**attrs, "status": "ok"})
+    model_latency.record(inference_ms, attrs)
 
     buffer = io.BytesIO()
     restauree.save(buffer, format="PNG")
