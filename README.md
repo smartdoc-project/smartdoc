@@ -167,7 +167,7 @@ Mesures de bout en bout dans le conteneur de l'API (0,25 vCPU, 512 Mo, 1 thread)
 | Image maximale acceptée, 1448 × 2048 | 24 700 |
 | Vrai scan DESCAN, 1024 × 1024 | 9 800 |
 
-Le pic mémoire est de 252 Mo. Le `Restorer` traite une tuile à la fois : avec des lots de 4 tuiles, il fallait 36 s et 497 Mo, à la limite de la mémoire du conteneur.
+Sur Azure Container Apps, après déploiement, une page A4 prend environ 18 s (mesure réelle du 6 décembre 2026). Le pic mémoire est de 252 Mo. Le `Restorer` traite une tuile à la fois : avec des lots de 4 tuiles, il fallait 36 s et 497 Mo, à la limite de la mémoire du conteneur.
 
 Extension compression : quantifier le latent (par exemple 8 bits, à valider), enregistrer un fichier binaire avec dimensions et version du modèle, le relire et reconstruire le document sans l'image originale. Comparer la taille réelle et la qualité de reconstruction à PNG, JPEG et WebP sur une même cible et une même résolution. Un latent plus petit ne suffit pas à démontrer une compression réelle. Le fichier est avec pertes ; l'original reste conservé. Aucun avantage sur les codecs classiques n'est présupposé.
 

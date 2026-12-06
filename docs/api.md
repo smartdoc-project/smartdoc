@@ -137,7 +137,7 @@ Mesures du 5 décembre 2026, modèle non entraîné (même architecture par déf
 | Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 640 × 896 | ≈ 5 700 ms | ≈ 6 100 ms |
 | Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 1280 × 1792 | ≈ 23 700 ms | ≈ 24 600 ms |
 | Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 1448 × 2048 | ≈ 27 800 ms | ≈ 28 800 ms |
-| Azure Container Apps (0,25 vCPU, 0,5 Gio), mesure réelle | à confirmer | à confirmer | à confirmer |
+| Azure Container Apps (0,25 vCPU, 0,5 Gio), mesure réelle, modèle 1.1.0, 6 décembre 2026 | 1240 × 1754 | ≈ 17 700 – 18 000 ms | ≈ 17 800 – 18 100 ms |
 
 Le conteneur Docker reproduit les limites de Container Apps (0,25 vCPU, 0,5 Gio). Le premier appel après le démarrage est plus lent (≈ 9 s pour 640 × 896).
 
@@ -153,4 +153,4 @@ Le conteneur Docker reproduit les limites de Container Apps (0,25 vCPU, 0,5 Gio)
 
 Le pic mémoire du conteneur est de 252 Mo sur 512. `Restorer` traite une tuile de 256 × 256 à la fois (`batch_size=1`) : avec des lots de 4 tuiles, la même page prenait 36 s et 497 Mo, à la limite de la mémoire du conteneur.
 
-**Conclusion.** Avec 1 thread et le modèle 1.1.0, même une image de 2048 px est restaurée en environ 25 s, sous le délai de 90 s du worker : `MAX_COTE = 2048` est conservé. Une page met tout de même plusieurs secondes : à prendre en compte pour la démonstration et le démarrage à froid (scale-to-zero). À confirmer sur Azure après déploiement (processeur x86).
+**Conclusion.** Avec 1 thread et le modèle 1.1.0, même une image de 2048 px est restaurée en environ 25 s, sous le délai de 90 s du worker : `MAX_COTE = 2048` est conservé. Mesure réelle sur Azure Container Apps après déploiement du commit `d54dd8c` : environ 18 s par page A4 (`inference_ms` de 18 000 puis 17 700 ms), conforme aux mesures en conteneur. Le modèle se charge en 0,75 s au démarrage. Une page met tout de même plusieurs secondes : à prendre en compte pour la démonstration et le démarrage à froid (scale-to-zero).
