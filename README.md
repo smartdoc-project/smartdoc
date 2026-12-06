@@ -123,7 +123,7 @@ Entraînements sur deux DGX Spark (GB10). Le dataset `data/v4` compte 3 000 page
 | Plus large (96, 192, 384) | 17,2 M | 8 × /8 | 31,44 | 0,987 | 21,90 | 0,99 |
 | **Final** : (96, 192, 384), blocs (2, 4, 12), 90 000 itérations sur deux Spark en DDP | 24,4 M | 8 × /8 | **35,88** | **0,993** | **26,38** | 1,14 |
 
-Le modèle final combine largeur et profondeur. Il a été entraîné en DDP sur les deux Spark, en batch global de 64, avec les poids de la meilleure validation (itération 80 000). Il fait mieux que l'entrée sur tous les profils de dégradation, y compris les scans déjà propres (PSNR texte 31,6 dB contre 25,5). Ses poids et son export ONNX (98,8 Mo, version 1.0.0) sont publiés sur [Scarbote/smartdoc-ae](https://huggingface.co/Scarbote/smartdoc-ae). Sur CPU, une page A4 à 150 dpi prend 35 s avec un cœur ARM Grace et 10 s avec quatre. Un modèle plus léger du tableau peut être exporté si la latence d'Azure l'exige.
+Le modèle final (version 1.0.0) combine largeur et profondeur. Il a été entraîné en DDP sur les deux Spark, en batch global de 64, avec les poids de la meilleure validation (itération 80 000). Sur ces pages de test sans photos, il fait mieux que l'entrée pour tous les profils de dégradation, y compris les scans déjà propres (PSNR texte 31,6 dB contre 25,5). Il est conservé comme modèle de qualité maximale (`smartdoc_ae_large.onnx` sur [Scarbote/smartdoc-ae](https://huggingface.co/Scarbote/smartdoc-ae), 98,8 Mo). Il est en revanche trop lent pour Azure (35 s par page A4 sur un cœur ARM Grace) et efface les photos des vrais scans : voir le modèle de production ci-dessous.
 
 Trois enseignements du sweep :
 
@@ -140,6 +140,34 @@ Dimension du latent (modèle large, même budget de 16 000 itérations) :
 | 16 × /8 | 1/4 | 30,84 | 0,985 | 21,30 | 25,51 |
 
 Doubler le latent de 4 à 8 canaux améliore nettement la restauration. Passer de 8 à 16 apporte peu en moyenne. Le gain se concentre sur les scans déjà propres, où il faut conserver des détails fins. Sur les profils très dégradés, la qualité est limitée par l'information encore présente dans l'image d'entrée, et non par la taille du latent.
+
+#### Modèle de production (version 1.1.0)
+
+Le modèle servi par l'API doit restaurer une page A4 dans le délai de 90 s du worker, sur 0,25 vCPU et 0,5 Gio. Les architectures candidates ont été chronométrées sur un cœur CPU, puis dans le conteneur de l'API limité comme Container Apps (`docker run --cpus=0.25 --memory=512m`, ONNX Runtime à 1 thread). Deux candidats tenaient dans environ 40 s : (40, 80, 160) et (32, 64, 128) avec des blocs (2, 3, 6) / (6, 3, 2). Ils ont été entraînés 90 000 itérations en parallèle, un par Spark. Le second, un peu meilleur, devient la version 1.1.0 : 1,5 M de paramètres, ONNX de 6,9 Mo dans `api/models/smartdoc_ae.onnx`.
+
+Évalué sur de vraies paires scan/original de [DESCAN-18K](https://huggingface.co/datasets/ENCLab/DESCAN-18K), le modèle 1.0.0 effaçait les photos et les aplats gris : il n'avait vu que du texte sur fond blanc. La version 1.1.0 est donc entraînée sur le dataset v5, qui ajoute ces contenus gris légitimes (photos, encadrés, bandeaux, surlignage, fiches produit).
+
+| Jeu de test | Méthode | PSNR (dB) | SSIM | PSNR texte (dB) |
+| --- | --- | ---: | ---: | ---: |
+| 60 pages synthétiques v5, 10 par profil, avec photos | Page dégradée | 21,85 | 0,852 | 15,61 |
+| | Filtre médian 3 × 3 | 20,45 | 0,887 | 13,51 |
+| | 1.1.0 (1,5 M) | 30,01 | 0,980 | 21,58 |
+| | 1.0.0 (24,4 M) | 30,66 | 0,975 | 22,31 |
+| 30 vrais scans DESCAN-18K (test) | Scan d'origine | 21,98 | 0,844 | 18,92 |
+| | 1.1.0 | 18,36 | 0,784 | 15,53 |
+| | 1.0.0 | 12,39 | 0,698 | 9,35 |
+
+La version 1.1.0 conserve les photos et nettoie le texte des vrais scans. Elle reste en dessous du scan d'origine sur ces pages de magazine, pour deux raisons. D'une part, elle blanchit leurs fonds teintés imprimés, qu'elle traite comme du papier jauni : c'est le comportement voulu pour des factures ou des courriers. D'autre part, les photos perdent un peu de détail. Ces paires DESCAN (licence non commerciale) servent uniquement à l'évaluation.
+
+Mesures de bout en bout dans le conteneur de l'API (0,25 vCPU, 512 Mo, 1 thread), avec la version 1.1.0 :
+
+| Image | `inference_ms` |
+| --- | ---: |
+| Page A4 synthétique, 1240 × 1754 | 19 500 |
+| Image maximale acceptée, 1448 × 2048 | 24 700 |
+| Vrai scan DESCAN, 1024 × 1024 | 9 800 |
+
+Le pic mémoire est de 252 Mo. Le `Restorer` traite une tuile à la fois : avec des lots de 4 tuiles, il fallait 36 s et 497 Mo, à la limite de la mémoire du conteneur.
 
 Extension compression : quantifier le latent (par exemple 8 bits, à valider), enregistrer un fichier binaire avec dimensions et version du modèle, le relire et reconstruire le document sans l'image originale. Comparer la taille réelle et la qualité de reconstruction à PNG, JPEG et WebP sur une même cible et une même résolution. Un latent plus petit ne suffit pas à démontrer une compression réelle. Le fichier est avec pertes ; l'original reste conservé. Aucun avantage sur les codecs classiques n'est présupposé.
 

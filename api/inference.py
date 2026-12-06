@@ -9,7 +9,10 @@ import onnxruntime as ort
 
 
 class Restorer:
-    def __init__(self, path: str | Path, tile: int = 256, overlap: int = 32, batch_size: int = 4, threads: int = 0):
+    # batch_size=1: measured in a 0.25 vCPU / 512 MiB container (Azure Container Apps),
+    # one tile at a time is faster than 4 (27.7 s vs 35.8 s per A4 page) and peaks at
+    # 218 MiB instead of 497 MiB.
+    def __init__(self, path: str | Path, tile: int = 256, overlap: int = 32, batch_size: int = 1, threads: int = 0):
         options = ort.SessionOptions()
         if threads:
             options.intra_op_num_threads = threads

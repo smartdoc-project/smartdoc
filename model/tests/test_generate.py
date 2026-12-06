@@ -1,6 +1,6 @@
 import numpy as np
 
-from datasets.generate import HEIGHT, KINDS, PROFILES, WIDTH, degrade, render_page
+from datasets.generate import HEIGHT, KINDS, PROFILES, WIDTH, degrade, make_page, render_page
 
 
 def test_pages_render_for_every_kind_and_layout():
@@ -31,3 +31,13 @@ def test_degrade_works_on_small_crops():
     for profile in PROFILES:
         noisy, _ = degrade(crop, profile, np.random.default_rng(2))
         assert noisy.shape == crop.shape
+
+
+def test_every_kind_and_profile_is_used(tmp_path):
+    for side in ("clean", "noisy"):
+        (tmp_path / side).mkdir()
+    pairs = set()
+    for index in range(len(KINDS) * len(PROFILES)):
+        _, record = make_page(([0, 0, index], tmp_path, index, None, None, 128))
+        pairs.add((record["kind"], record["profile"]))
+    assert len(pairs) == len(KINDS) * len(PROFILES)

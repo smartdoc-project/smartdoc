@@ -14,7 +14,7 @@ uv run uvicorn main:app --reload
 
 Documentation interactive : http://127.0.0.1:8000/docs
 
-Le modèle est lu dans `api/models/smartdoc_ae.onnx` (produit par `model/export.py`). S'il est absent, l'API démarre quand même en **mode mock** : `/predict` renvoie l'image reçue, convertie en niveaux de gris, et `model_version` vaut `"mock"`. C'est le cas dans la CI.
+Le modèle est lu dans `api/models/smartdoc_ae.onnx` (produit par `model/export.py`). Ce fichier est versionné dans le dépôt : c'est la version 1.1.0 (1,5 M de paramètres, 6,9 Mo), dimensionnée pour 0,25 vCPU. L'image Docker construite par la CI l'embarque donc et sert le vrai modèle. Les poids et un modèle plus grand (1.0.0, qualité maximale mais trop lent pour Container Apps) sont aussi publiés sur [Scarbote/smartdoc-ae](https://huggingface.co/Scarbote/smartdoc-ae). Si le fichier est absent, l'API démarre quand même en **mode mock** : `/predict` renvoie l'image reçue, convertie en niveaux de gris, et `model_version` vaut `"mock"`.
 
 ## Variables d'environnement
 
@@ -143,4 +143,14 @@ Le conteneur Docker reproduit les limites de Container Apps (0,25 vCPU, 0,5 Gio)
 
 **Pourquoi 1 thread.** Par défaut, ONNX Runtime lance un thread par cœur visible de la machine hôte, alors que le conteneur n'a droit qu'à un quart de cœur : les threads se gênent et le système les freine en permanence. Avec un seul thread (`ORT_THREADS=1`, valeur par défaut de l'API), la restauration est environ 10 fois plus rapide (60 s → 6 s) et le chargement du modèle passe de 3,8 s à 0,2 s.
 
-**Conclusion.** Avec 1 thread, même une image de 2048 px est restaurée en moins de 30 s, sous le délai de 90 s du worker : `MAX_COTE = 2048` est conservé. Une page met tout de même plusieurs secondes : à prendre en compte pour la démonstration et le démarrage à froid (scale-to-zero). À confirmer sur Azure après déploiement, avec le modèle 1.0.0.
+**Modèle 1.1.0.** Mesures du 6 décembre 2026, conteneur de l'API construit avec le modèle et lancé avec `docker run --cpus=0.25 --memory=512m`, ONNX Runtime à 1 thread (machine hôte ARM, DGX Spark) :
+
+| Image | `inference_ms` | `processing_ms` |
+| --- | --- | --- |
+| Page A4 synthétique, 1240 × 1754 | ≈ 19 500 ms | ≈ 19 600 ms |
+| Image maximale acceptée, 1448 × 2048 | ≈ 24 700 ms | ≈ 25 100 ms |
+| Vrai scan (DESCAN-18K), 1024 × 1024 | ≈ 9 800 ms | ≈ 10 100 ms |
+
+Le pic mémoire du conteneur est de 252 Mo sur 512. `Restorer` traite une tuile de 256 × 256 à la fois (`batch_size=1`) : avec des lots de 4 tuiles, la même page prenait 36 s et 497 Mo, à la limite de la mémoire du conteneur.
+
+**Conclusion.** Avec 1 thread et le modèle 1.1.0, même une image de 2048 px est restaurée en environ 25 s, sous le délai de 90 s du worker : `MAX_COTE = 2048` est conservé. Une page met tout de même plusieurs secondes : à prendre en compte pour la démonstration et le démarrage à froid (scale-to-zero). À confirmer sur Azure après déploiement (processeur x86).

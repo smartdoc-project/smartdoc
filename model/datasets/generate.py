@@ -940,7 +940,8 @@ def make_page(task: tuple) -> tuple[np.ndarray, dict]:
     rng = np.random.default_rng(seed)
     kind = KINDS[index % len(KINDS)]
     layout = int(rng.integers(0, 3))
-    profile = list(PROFILES)[(index // len(KINDS) + index) % len(PROFILES)]
+    # 5 kinds and 6 profiles are coprime: every (kind, profile) pair appears every 30 pages.
+    profile = list(PROFILES)[index % len(PROFILES)]
     if source:
         with Image.open(source) as image:
             clean = image.convert("L")
