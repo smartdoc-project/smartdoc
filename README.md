@@ -64,7 +64,7 @@ Export et intégration dans l'API :
 uv run --locked python export.py runs/ae-c8/best.pt --version 1.0.0 --page data/v3/test/noisy/page_0001.png
 ```
 
-`export.py` écrit `api/models/smartdoc_ae.onnx`. Le fichier accepte un batch, une hauteur et une largeur dynamiques, multiples du facteur 8. Ses métadonnées contiennent la version sémantique, le facteur et la configuration. L'export vérifie que ONNX Runtime donne la même sortie que PyTorch, sur des tuiles (écart inférieur à 1e-4) puis sur une page entière (au plus 1 niveau de gris). `model/inference.py` ne dépend que de numpy et onnxruntime, sans PyTorch, et peut donc être utilisé tel quel par l'API : `Restorer("models/smartdoc_ae.onnx").restore(page)` prend et renvoie une page `(H, W)` en `uint8`, découpée en tuiles de 256 avec recouvrement, et `restorer.version` fournit `model_version`. La première version (4 000 itérations) restaure une page A4 à 150 dpi en 2,7 s sur un seul thread d'Apple M5.
+`export.py` écrit `api/models/smartdoc_ae.onnx`. Le fichier accepte un batch, une hauteur et une largeur dynamiques, multiples du facteur 8. Ses métadonnées contiennent la version sémantique, le facteur et la configuration. L'export vérifie que ONNX Runtime donne la même sortie que PyTorch, sur des tuiles (écart inférieur à 1e-4) puis sur une page entière (au plus 1 niveau de gris). `model/inference.py` ne dépend que de numpy et onnxruntime, sans PyTorch, et peut donc être utilisé tel quel par l'API : `Restorer("models/smartdoc_ae.onnx").restore(page)` prend et renvoie une page `(H, W)` en `uint8`, découpée en tuiles de 256 avec recouvrement, et `restorer.version` fournit `model_version`. Le temps d'inférence dépend de la taille du modèle : voir les résultats plus bas.
 
 Pour traiter une page, `restore_page` dans `model/architectures/page.py` découpe l'image à sa résolution d'origine, passe les patches par lots au modèle, puis fusionne les zones de recouvrement. Le modèle étant entièrement convolutif, la taille des tuiles doit seulement être un multiple du facteur de réduction (8 par défaut) ; des tuiles de 256 avec 32 pixels de recouvrement donnent plus de contexte que les crops d'entraînement de 128.
 
@@ -107,6 +107,39 @@ L'AE est entraîné une fois par dimension du latent comparée. Toutes ces varia
 | Bits par pixel / taille réelle | Extension compression, métadonnées du fichier incluses. |
 
 Baselines de restauration : image dégradée inchangée et filtre médian simple. PSNR et SSIM sont calculés hors ligne sur le jeu de test, jamais inventés pour des documents sans référence propre.
+
+#### Résultats
+
+Entraînements sur deux DGX Spark (GB10). Le dataset `data/v4` compte 3 000 pages d'entraînement, 60 de validation et 60 de test, avec la graine 42. Chaque configuration du sweep tourne 16 000 itérations, en batch de 32 crops de 128 × 128, en bf16, avec `--compile --channels-last`. L'évaluation porte sur les 60 pages de test entières, traitées par tuiles de 256 avec recouvrement (`evaluate.py`). Le PSNR texte est calculé autour de l'encre de la page propre. Le temps par page est mesuré sur le GPU GB10.
+
+| Modèle | Paramètres | Latent | PSNR (dB) | SSIM | PSNR texte (dB) | s / page |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Page dégradée | | | 21,39 | 0,873 | 15,19 | |
+| Filtre médian 3 × 3 | | | 19,92 | 0,899 | 12,62 | |
+| Base (32, 64, 128) | 1,0 M | 8 × /8 | 28,41 | 0,979 | 18,82 | 0,16 |
+| Large (64, 128, 256) | 7,7 M | 8 × /8 | 30,77 | 0,986 | 21,21 | 0,63 |
+| Large, `--ink-weight 4` | 7,7 M | 8 × /8 | 30,73 | 0,985 | 21,25 | 0,63 |
+| Large, blocs (2, 4, 12) | 10,9 M | 8 × /8 | 31,00 | 0,986 | 21,46 | 0,72 |
+| Plus large (96, 192, 384) | 17,2 M | 8 × /8 | 31,44 | 0,987 | 21,90 | 0,99 |
+| **Final** : (96, 192, 384), blocs (2, 4, 12), 90 000 itérations sur deux Spark en DDP | 24,4 M | 8 × /8 | **35,88** | **0,993** | **26,38** | 1,14 |
+
+Le modèle final combine largeur et profondeur. Il a été entraîné en DDP sur les deux Spark, en batch global de 64, avec les poids de la meilleure validation (itération 80 000). Il fait mieux que l'entrée sur tous les profils de dégradation, y compris les scans déjà propres (PSNR texte 31,6 dB contre 25,5). Ses poids et son export ONNX (98,8 Mo, version 1.0.0) sont publiés sur [Scarbote/smartdoc-ae](https://huggingface.co/Scarbote/smartdoc-ae). Sur CPU, une page A4 à 150 dpi prend 35 s avec un cœur ARM Grace et 10 s avec quatre. Un modèle plus léger du tableau peut être exporté si la latence d'Azure l'exige.
+
+Trois enseignements du sweep :
+
+- La largeur apporte plus que la profondeur.
+- Pondérer la perte autour de l'encre n'apporte rien.
+- Deux pistes ont été arrêtées après 4 000 à 7 000 itérations, parce qu'elles étaient en retard sur le modèle large à budget égal : un latent `32 × /16` dans un réseau de 30,7 M de paramètres, et des crops de 256 au lieu de 128 à nombre de pixels vus égal.
+
+Dimension du latent (modèle large, même budget de 16 000 itérations) :
+
+| Latent | Valeurs par pixel | PSNR (dB) | SSIM | PSNR texte (dB) | PSNR texte, scans propres (dB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4 × /8 | 1/16 | 30,18 | 0,985 | 20,62 | 23,31 |
+| 8 × /8 | 1/8 | 30,77 | 0,986 | 21,21 | 24,69 |
+| 16 × /8 | 1/4 | 30,84 | 0,985 | 21,30 | 25,51 |
+
+Doubler le latent de 4 à 8 canaux améliore nettement la restauration. Passer de 8 à 16 apporte peu en moyenne. Le gain se concentre sur les scans déjà propres, où il faut conserver des détails fins. Sur les profils très dégradés, la qualité est limitée par l'information encore présente dans l'image d'entrée, et non par la taille du latent.
 
 Extension compression : quantifier le latent (par exemple 8 bits, à valider), enregistrer un fichier binaire avec dimensions et version du modèle, le relire et reconstruire le document sans l'image originale. Comparer la taille réelle et la qualité de reconstruction à PNG, JPEG et WebP sur une même cible et une même résolution. Un latent plus petit ne suffit pas à démontrer une compression réelle. Le fichier est avec pertes ; l'original reste conservé. Aucun avantage sur les codecs classiques n'est présupposé.
 
