@@ -154,3 +154,13 @@ Le conteneur Docker reproduit les limites de Container Apps (0,25 vCPU, 0,5 Gio)
 Le pic mémoire du conteneur est de 252 Mo sur 512. `Restorer` traite une tuile de 256 × 256 à la fois (`batch_size=1`) : avec des lots de 4 tuiles, la même page prenait 36 s et 497 Mo, à la limite de la mémoire du conteneur.
 
 **Conclusion.** Avec 1 thread et le modèle 1.1.0, même une image de 2048 px est restaurée en environ 25 s, sous le délai de 90 s du worker : `MAX_COTE = 2048` est conservé. Mesure réelle sur Azure Container Apps après déploiement du commit `d54dd8c` : environ 18 s par page A4 (`inference_ms` de 18 000 puis 17 700 ms), conforme aux mesures en conteneur. Le modèle se charge en 0,75 s au démarrage. Une page met tout de même plusieurs secondes : à prendre en compte pour la démonstration et le démarrage à froid (scale-to-zero).
+
+**Démarrage à froid sur Azure.** Mesures du 6 décembre 2026, modèle 1.1.0, page A4 synthétique (1240 × 1754), envoyée depuis un navigateur à Paris. Temps total vu du client, comparé au temps passé dans l'API :
+
+| Situation | `inference_ms` | `processing_ms` | Temps total vu du client |
+| --- | ---: | ---: | ---: |
+| Inférence chaude (conteneur déjà allumé) | ≈ 17 800 à 18 000 | ≈ 18 700 à 18 800 | ≈ 18,9 à 19,0 s |
+| Démarrage à froid (après 15 min sans appel, scale-to-zero) | 16 430 | 16 514 | **22,6 s** |
+| Appel suivant, juste après le démarrage à froid | 15 720 | 15 791 | 16,0 s |
+
+Le démarrage à froid ajoute environ **6 s** (démarrage du conteneur et chargement du modèle) au temps d'inférence. Le délai de bout en bout reste donc d'environ 23 s, largement sous les 90 s du worker et sous la minute demandée pour la démonstration. L'écart d'environ 2 s entre les séries d'inférence chaude vient de la variabilité du CPU partagé de Container Apps.
