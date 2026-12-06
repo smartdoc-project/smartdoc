@@ -10,6 +10,7 @@ Scripts Azure CLI commentés, à lancer depuis la racine du dépôt, dans Cloud 
 | `03-eventgrid.sh` | Abonnement Event Grid `BlobCreated` sur `input/` → `dispatcher` | Après le 1er déploiement des Functions |
 | `04-observability.sh` | Budget 25 $ (20/50/80 %), groupe d'actions, alerte | Propriétaire |
 | `kql/` | Les 3 requêtes KQL du README | — |
+| `05-demo.sh` | Démonstration de bout en bout et preuves dans `docs/preuves/` (voir ci-dessous) | Après 01 à 04 et le déploiement |
 | `99-cleanup.sh` | Suppression du groupe et preuves | Après la soutenance |
 
 ## Mise en place, dans l'ordre
@@ -36,6 +37,37 @@ Scripts Azure CLI commentés, à lancer depuis la racine du dépôt, dans Cloud 
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | créé par `--app-insights` | télémétrie |
 
 Aucune clé ni chaîne de connexion de données : l'identité de la Function App a les rôles *Storage Blob Data Owner*, *Storage Queue Data Contributor* et *Cosmos DB Built-in Data Contributor*. `maxDequeueCount = 5` se règle dans `functions/host.json`.
+
+## Démonstration et preuves en une commande
+
+`infra/05-demo.sh` dépose les documents de `infra/demo/` dans `input/` et attend leur traitement via `GET /api/recent`. Il enregistre ensuite toutes les preuves dans `docs/preuves/<date>/` : réponses de l'API, images restaurées, motifs de rejet, JSON du tableau de bord, résultats des trois requêtes KQL.
+
+| Document de `infra/demo/` | Résultat attendu |
+| --- | --- |
+| `facture_photocopie.png`, `lettre_fax.png`, `fiche_produit_abimee.jpg` | `done` : `output/<nom>/<etag>/restored.png` et `result.json` (les trois sont déposés ensemble, l'API les traite l'un après l'autre) |
+| `invalide.txt`, `trop_grand.png` (3000 px), `corrompu.png` (PNG tronqué) | `rejected` : copie et `.reason.json` dans `rejected/` |
+| Même message remis dans la file | doublon ignoré, un seul enregistrement |
+| `facture_photocopie.png` déposé à nouveau | nouvel ETag : second traitement distinct |
+| `--erreur` : message auquel il manque les champs attendus par le worker | Après les 5 tentatives configurées, le script recherche ce message dans `inference-requests-poison`. La validation échoue avant la création d'un enregistrement. |
+
+`facture_photocopie_reference.png` est la version propre de la facture, pour comparer le résultat à la référence. Avec le modèle 1.1.0, le PSNR passe de 15,1 dB pour la page déposée à 35,7 dB pour la page restaurée.
+
+```bash
+source infra/config.env
+az extension add --name application-insights
+# Rôles sur les données du compte de stockage, une fois (le rôle Owner ne suffit pas pour --auth-mode login)
+ME=$(az ad signed-in-user show --query id -o tsv)
+STID=$(az storage account show -n $ST -g $RG --query id -o tsv)
+az role assignment create --assignee $ME --role "Storage Blob Data Contributor" --scope $STID
+az role assignment create --assignee $ME --role "Storage Queue Data Contributor" --scope $STID
+
+bash infra/05-demo.sh                 # valide, invalides, doublon, nouvelle version, KQL
+bash infra/05-demo.sh --erreur        # en plus : message invalide et file poison
+bash infra/05-demo.sh --alerte        # en plus : envoie trois requêtes HTTP 422 pour l'alerte
+bash infra/05-demo.sh --replicas      # après ~5 min sans trafic : scale-to-zero
+```
+
+Le compte doit pouvoir lire les traces Application Insights. Le script attend la trace du doublon avant de redéposer la facture. Pour l'option `--alerte`, vérifier la notification dans Azure ou dans la boîte du groupe d'actions.
 
 ## Preuves à capturer pour le README et la vidéo
 

@@ -4,6 +4,19 @@ Service cloud événementiel de restauration et de compression neuronale de docu
 
 Projet de synthèse - Systèmes distribués et IA, ECE, 2026–2027.
 
+## Démarrage rapide
+
+| Élément | Où |
+| --- | --- |
+| API en production (Azure Container Apps) | https://api-smartdoc.victoriousbush-c4f8ff26.francecentral.azurecontainerapps.io (`/health`, `/version`, `/metrics`) |
+| Tester l'API dans le navigateur | https://api-smartdoc.victoriousbush-c4f8ff26.francecentral.azurecontainerapps.io/docs, route `POST /predict` |
+| Modèles entraînés (PyTorch et ONNX) | [Scarbote/smartdoc-ae](https://huggingface.co/Scarbote/smartdoc-ae) : 1.1.0 en production, 1.0.0 plus grand |
+| Modèle servi par l'API | `api/models/smartdoc_ae.onnx`, version 1.1.0 |
+| Démonstration de bout en bout et preuves | `bash infra/05-demo.sh` (voir [infra/README.md](infra/README.md)), résultats dans `docs/preuves/` |
+| Documentation par composant | [docs/api.md](docs/api.md), [docs/pipeline.md](docs/pipeline.md), [docs/observabilite.md](docs/observabilite.md), [infra/README.md](infra/README.md) |
+
+Déposer une image PNG ou JPEG dans le conteneur `input/` du compte de stockage. Le pipeline écrit le résultat dans `output/<nom>/<etag>/restored.png` et le tableau de bord (site `$web`) s'actualise toutes les 30 s. L'API restaure une page A4 à 150 dpi en environ 18 s sur 0,25 vCPU. Le délai du pipeline inclut aussi l'attente en file et la persistance du résultat.
+
 ## 1. Présentation du projet
 
 SmartDoc s'adresse à des organisations qui numérisent et archivent des documents : factures, lettres, formulaires ou contrats. Des défauts de numérisation (bruit, flou léger, contraste insuffisant) peuvent réduire leur lisibilité ; leur archivage peut également nécessiter une représentation plus compacte.
@@ -34,7 +47,7 @@ L'équipe entraîne l'AE sur des couples `(image dégradée, image propre)` en n
 
 Les dégradations suivent Augraphy/ShabbyPages et BSRGAN. Chaque page tire sa propre chaîne aléatoire en trois phases : encre (bavure, manque d'encre, transparence du verso), papier (texture, éclairage, ombre de bord, taches, pli, rouleaux sales, poussière), puis scanner (flou, rééchantillonnage et bruit dans un ordre aléatoire, contraste/gamma, binarisation fax, JPEG simple ou double). Six profils fixent la sévérité et les opérations imposées : `clean_scan`, `office_scan`, `photocopy`, `low_resolution`, `fax`, `damaged`. Aucune transformation géométrique n'est appliquée : les paires restent alignées au pixel. Les transformations sont reproductibles et peuvent être générées à la volée. Le dataset peut dépasser 80 Mo. La séparation entraînement/validation/test est réalisée par document source avant le découpage et les augmentations, afin d'éviter les fuites de données.
 
-Le modèle reçoit des patches de 128 × 128 ou 256 × 256 pixels sur un canal, normalisés dans [0, 1]. Les patches sont découpés à la résolution de la page. L'API accepte des images de dimensions bornées, les découpe si nécessaire et réassemble les sorties. La taille maximale réellement acceptée sera fixée après mesure sur le CPU cible.
+Le modèle reçoit des patches de 128 × 128 ou 256 × 256 pixels sur un canal, normalisés dans [0, 1]. Les patches sont découpés à la résolution de la page. L'API accepte des images de dimensions bornées, les découpe si nécessaire et réassemble les sorties. Après mesure sur le CPU cible, la taille maximale acceptée est de 2048 px par côté (`MAX_COTE` de l'API, même règle dans le dispatcher).
 
 Depuis `model/`, lancer `uv run --locked python -m datasets.generate` pour générer les factures, lettres, formulaires, contrats et fiches produit synthétiques dans `model/data/v5/` (600/60/60 pages par défaut, `--pages` pour changer, une page par processus avec `--workers`). Les pages varient : texte administratif aléatoire (`datasets/text.py`), quatre familles TeX Gyre (Termes, Heros, Bonum, Cursor, licence GUST), tailles et gris d'encre, une ou deux colonnes, tableaux avec ou sans filets, logos, tampons, signatures, cases à cocher et codes-barres. Les pages contiennent aussi des contenus gris légitimes : photos procédurales en tons continus, encadrés grisés, bandeaux foncés à texte blanc et surlignage. Sans eux, le modèle apprenait à effacer tout ce qui n'est pas du texte noir sur fond blanc, et détruisait les photos des vrais scans. Chaque split contient les pages propres et dégradées, les patches alignés et un manifeste avec le texte et les paramètres de génération. Les patches font 256 × 256 par défaut. Utiliser `--patch-size 128 --output data/v5-128` pour une comparaison à résolution de page identique. Le dossier de sortie doit être nouveau.
 
@@ -61,7 +74,7 @@ uv run --locked python evaluate.py runs/ae-c8/best.pt --data data/v5
 Export et intégration dans l'API :
 
 ```bash
-uv run --locked python export.py runs/ae-c8/best.pt --version 1.0.0 --page data/v5/test/noisy/page_0001.png
+uv run --locked python export.py runs/prod-deep32/best.pt --version 1.1.0 --page ../infra/demo/facture_photocopie.png
 ```
 
 `export.py` écrit `api/models/smartdoc_ae.onnx`. Le fichier accepte un batch, une hauteur et une largeur dynamiques, multiples du facteur 8. Ses métadonnées contiennent la version sémantique, le facteur et la configuration. L'export vérifie que ONNX Runtime donne la même sortie que PyTorch, sur des tuiles (écart inférieur à 1e-4) puis sur une page entière (au plus 1 niveau de gris). `model/inference.py` ne dépend que de numpy et onnxruntime, sans PyTorch, et peut donc être utilisé tel quel par l'API : `Restorer("models/smartdoc_ae.onnx").restore(page)` prend et renvoie une page `(H, W)` en `uint8`, découpée en tuiles de 256 avec recouvrement, et `restorer.version` fournit `model_version`. Le temps d'inférence dépend de la taille du modèle : voir les résultats plus bas.
@@ -143,7 +156,7 @@ Doubler le latent de 4 à 8 canaux améliore nettement la restauration. Passer d
 
 #### Modèle de production (version 1.1.0)
 
-Le modèle servi par l'API doit restaurer une page A4 dans le délai de 90 s du worker, sur 0,25 vCPU et 0,5 Gio. Les architectures candidates ont été chronométrées sur un cœur CPU, puis dans le conteneur de l'API limité comme Container Apps (`docker run --cpus=0.25 --memory=512m`, ONNX Runtime à 1 thread). Deux candidats tenaient dans environ 40 s : (40, 80, 160) et (32, 64, 128) avec des blocs (2, 3, 6) / (6, 3, 2). Ils ont été entraînés 90 000 itérations en parallèle, un par Spark. Le second, un peu meilleur, devient la version 1.1.0 : 1,5 M de paramètres, ONNX de 6,9 Mo dans `api/models/smartdoc_ae.onnx`.
+Le modèle servi par l'API restaure des pages A4 sur 0,25 vCPU et 0,5 Gio. Les architectures candidates ont été chronométrées sur un cœur CPU, puis dans le conteneur de l'API limité comme Container Apps (`docker run --cpus=0.25 --memory=512m`, ONNX Runtime à 1 thread). Deux candidats tenaient dans environ 40 s : (40, 80, 160) et (32, 64, 128) avec des blocs (2, 3, 6) / (6, 3, 2). Ils ont été entraînés 90 000 itérations en parallèle, un par Spark. Le second, un peu meilleur, devient la version 1.1.0 : 1,5 M de paramètres, ONNX de 6,9 Mo dans `api/models/smartdoc_ae.onnx`.
 
 Évalué sur de vraies paires scan/original de [DESCAN-18K](https://huggingface.co/datasets/ENCLab/DESCAN-18K), le modèle 1.0.0 effaçait les photos et les aplats gris : il n'avait vu que du texte sur fond blanc. La version 1.1.0 est donc entraînée sur le dataset v5, qui ajoute ces contenus gris légitimes (photos, encadrés, bandeaux, surlignage, fiches produit).
 
@@ -157,7 +170,7 @@ Le modèle servi par l'API doit restaurer une page A4 dans le délai de 90 s du 
 | | 1.1.0 | 18,36 | 0,784 | 15,53 |
 | | 1.0.0 | 12,39 | 0,698 | 9,35 |
 
-La version 1.1.0 conserve les photos et nettoie le texte des vrais scans. Elle reste en dessous du scan d'origine sur ces pages de magazine, pour deux raisons. D'une part, elle blanchit leurs fonds teintés imprimés, qu'elle traite comme du papier jauni : c'est le comportement voulu pour des factures ou des courriers. D'autre part, les photos perdent un peu de détail. Ces paires DESCAN (licence non commerciale) servent uniquement à l'évaluation.
+Sur les pages de magazine DESCAN, la version 1.1.0 préserve mieux les photos que la version 1.0.0. Le scan d'origine reste plus fidèle à la référence sur les trois métriques. Les exemples restaurés montrent des fonds teintés blanchis et une perte de détails dans les photos. Ces paires DESCAN (licence non commerciale) servent uniquement à l'évaluation.
 
 Mesures de bout en bout dans le conteneur de l'API (0,25 vCPU, 512 Mo, 1 thread), avec la version 1.1.0 :
 
@@ -171,7 +184,7 @@ Sur Azure Container Apps, après déploiement, une page A4 prend environ 18 s (m
 
 Extension compression : quantifier le latent (par exemple 8 bits, à valider), enregistrer un fichier binaire avec dimensions et version du modèle, le relire et reconstruire le document sans l'image originale. Comparer la taille réelle et la qualité de reconstruction à PNG, JPEG et WebP sur une même cible et une même résolution. Un latent plus petit ne suffit pas à démontrer une compression réelle. Le fichier est avec pertes ; l'original reste conservé. Aucun avantage sur les codecs classiques n'est présupposé.
 
-L'entraînement est local (PyTorch). Seul le modèle versionné est exporté en ONNX, puis ONNX Runtime l'exécute sur le CPU d'Azure. Le modèle peut compter plusieurs millions de paramètres, tant que le fichier ONNX reste sous 100 Mo et que l'inférence prend moins d'une seconde sur ce CPU.
+L'entraînement utilise PyTorch sur les DGX Spark. ONNX Runtime exécute le modèle exporté sur le CPU d'Azure. Le fichier ONNX respecte la limite de 100 Mo. Sur Azure, les trois appels pour une tuile 256 × 256 ont chacun pris moins d'une seconde. La restauration d'une page A4 dépasse cette cible. Les mesures par taille sont détaillées dans [docs/api.md](docs/api.md).
 
 ## 3. Architecture cloud
 
