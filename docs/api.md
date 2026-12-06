@@ -137,7 +137,7 @@ Mesures du 5 décembre 2026, modèle non entraîné (même architecture par déf
 | Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 640 × 896 | ≈ 5 700 ms | ≈ 6 100 ms |
 | Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 1280 × 1792 | ≈ 23 700 ms | ≈ 24 600 ms |
 | Docker `--cpus=0.25 --memory=512m`, ONNX Runtime **1 thread** | 1448 × 2048 | ≈ 27 800 ms | ≈ 28 800 ms |
-| Azure Container Apps (0,25 vCPU, 0,5 Gio), mesure réelle, modèle 1.1.0, 6 décembre 2026 | 1240 × 1754 | ≈ 17 700 – 18 000 ms | ≈ 17 800 – 18 100 ms |
+| Azure Container Apps (0,25 vCPU, 0,5 Gio), mesure réelle, modèle 1.1.0, 6 décembre 2026 | 1240 × 1754 | ≈ 17 700 à 18 000 ms | ≈ 17 800 à 18 100 ms |
 
 Le conteneur Docker reproduit les limites de Container Apps (0,25 vCPU, 0,5 Gio). Le premier appel après le démarrage est plus lent (≈ 9 s pour 640 × 896).
 
