@@ -1,5 +1,5 @@
 # Evaluate a checkpoint on full test pages against naive baselines. Run from model:
-#   uv run --locked python evaluate.py runs/ae-c8/best.pt --data data/v3
+#   uv run --locked python evaluate.py runs/ae-c8/best.pt --data data/v5
 import argparse
 import json
 import math
@@ -11,6 +11,7 @@ import torch
 from PIL import Image, ImageFilter
 
 from architectures.page import restore_page
+from datasets.generate import IMAGE_SUFFIXES
 from metrics import psnr, ssim, text_psnr
 from train import load_model, pick_device
 
@@ -25,7 +26,7 @@ def main():
         description="Evaluate the autoencoder on full pages."
     )
     parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("--data", type=Path, default=Path("data/v3"))
+    parser.add_argument("--data", type=Path, default=Path("data/v5"))
     parser.add_argument("--split", default="test")
     parser.add_argument("--pages", type=int, default=0, help="0 for all pages")
     parser.add_argument("--patch-size", type=int, default=256)
@@ -41,7 +42,7 @@ def main():
 
     device = pick_device(args.device)
     model = load_model(args.checkpoint, device)
-    names = sorted((args.data / args.split / "clean").glob("*.png"))
+    names = sorted(p for p in (args.data / args.split / "clean").iterdir() if p.suffix.lower() in IMAGE_SUFFIXES)
     if args.pages:
         names = names[: args.pages]
     manifest = {}
@@ -79,7 +80,7 @@ def main():
         if index < args.save:
             pair = torch.cat((noisy, restored), dim=-1)[0].numpy()
             Image.fromarray(np.uint8(pair * 255 + 0.5)).save(
-                args.checkpoint.with_name(f"page_{index}.png")
+                args.checkpoint.with_name(f"{args.data.name}_{args.split}_page_{index}.png")
             )
 
     config = model.config
@@ -120,7 +121,7 @@ def main():
         for profile in profiles
     }
     print(json.dumps(summary, indent=2))
-    output = args.checkpoint.with_name(f"evaluation_{args.split}.json")
+    output = args.checkpoint.with_name(f"evaluation_{args.data.name}_{args.split}.json")
     output.write_text(json.dumps({"summary": summary, "pages": rows}, indent=2))
 
 

@@ -16,7 +16,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from datasets import text
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "v3"
+DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "v5"
 WIDTH, HEIGHT = 1240, 1754  # A4 at 150 dpi
 PATCH_SIZES = (128, 256)
 PATCHES_PER_PAGE = 16
@@ -24,7 +24,7 @@ TEXT_PATCHES_PER_PAGE = 12
 FONTS = Path(__file__).with_name("fonts")
 FAMILIES = ("termes", "heros", "bonum", "cursor")
 FAMILY_WEIGHTS = (0.4, 0.3, 0.2, 0.1)
-KINDS = ("invoice", "letter", "form", "contract")
+KINDS = ("invoice", "letter", "form", "contract", "flyer")
 # Severity range and the operations each profile always applies.
 PROFILES = {
     "clean_scan": ((0.0, 0.3), ()),
@@ -61,6 +61,7 @@ class Canvas:
         self.ink = int(rng.integers(0, 70)) if rng.random() < 0.8 else 0
         self.accent = int(rng.integers(20, 150))
         self.leading = self.size + int(rng.integers(5, 15))
+        self.highlight = 0.05 if rng.random() < 0.25 else 0.0  # share of highlighted lines
         self.lines = []
 
     def write(self, x, y, value, font=None, fill=None, field=None):
@@ -86,8 +87,8 @@ class Canvas:
             value = value[:-1]
         return value.rstrip()
 
-    def paragraph(self, x, y, width, value, font=None, justify=True) -> int:
-        # Greedy line breaking; justified lines spread the remaining width between words.
+    def wrap(self, value, width, font=None) -> list[list[str]]:
+        # Greedy line breaking into rows of words.
         font = font or self.regular
         rows, row = [], []
         for word in value.split():
@@ -97,10 +98,20 @@ class Canvas:
             else:
                 row.append(word)
         rows.append(row)
+        return rows
+
+    def paragraph(self, x, y, width, value, font=None, justify=True) -> int:
+        # Justified lines spread the remaining width between words.
+        font = font or self.regular
+        rows = self.wrap(value, width, font)
         for index, row in enumerate(rows):
             if y + self.leading > self.bottom:
                 break
             last = index == len(rows) - 1
+            if self.rng.random() < self.highlight:  # highlighter pen behind the line
+                box = self.draw.textbbox((x, y), " ".join(row), font=font)
+                right = x + width if justify and not last else box[2]
+                self.draw.rectangle((x - 3, box[1] - 3, right + 3, box[3] + 3), fill=int(self.rng.integers(185, 236)))
             if justify and not last and len(row) > 1:
                 gap = (width - sum(font.getlength(w) for w in row)) / (len(row) - 1)
                 cursor = x
@@ -119,6 +130,60 @@ class Canvas:
                 self.write(x, y, " ".join(row), font)
             y += self.leading
         return y + int(self.size * self.rng.uniform(0.6, 1.4))
+
+    def photo(self, x, y, width, height):
+        # Procedural continuous-tone picture: multi-scale noise, blurred shapes and a
+        # gradient. Teaches the model that gray areas are content, not dirt.
+        rng = self.rng
+        image = np.zeros((height, width), np.float32)
+        for scale in (160, 60, 20):
+            image += smooth_noise((height, width), scale, rng) * rng.uniform(0.1, 1.0) * scale**0.5
+        image = (image - image.mean()) / (image.std() + 1e-6)
+        layer = Image.new("L", (width, height), 128)
+        draw = ImageDraw.Draw(layer)
+        for _ in range(int(rng.integers(4, 15))):
+            cx, cy = rng.integers(0, width), rng.integers(0, height)
+            rx, ry = rng.integers(8, max(9, width // 2)), rng.integers(8, max(9, height // 2))
+            fill = int(rng.integers(0, 256))
+            shape = rng.random()
+            if shape < 0.35:
+                draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=fill)
+            elif shape < 0.6:
+                draw.rectangle((cx - rx, cy - ry, cx + rx, cy + ry), fill=fill)
+            elif shape < 0.85:
+                points = rng.integers(0, (width, height), size=(int(rng.integers(3, 7)), 2))
+                draw.polygon([tuple(point) for point in points.tolist()], fill=fill)
+            else:
+                draw.line((cx - rx, cy - ry, cx + rx, cy + ry), fill=fill, width=int(rng.integers(2, 12)))
+        layer = layer.filter(ImageFilter.GaussianBlur(float(rng.uniform(0.3, 3))))
+        shapes = (np.asarray(layer, np.float32) - 128) / 64
+        ramp = np.linspace(-1, 1, width if rng.random() < 0.5 else height, dtype=np.float32)
+        ramp = ramp[None, :] if ramp.size == width else ramp[:, None]
+        image = image * rng.uniform(0.3, 1.0) + shapes * rng.uniform(0.3, 1.2) + ramp * rng.uniform(-1, 1)
+        low, high = rng.uniform(0, 90), rng.uniform(170, 255)
+        image = (image - image.min()) / (image.max() - image.min() + 1e-6) * (high - low) + low
+        self.image.paste(Image.fromarray(np.uint8(image)), (int(x), int(y)))
+        if rng.random() < 0.5:
+            self.draw.rectangle((x, y, x + width - 1, y + height - 1), outline=self.ink, width=int(rng.integers(1, 4)))
+
+    def panel(self, x, y, width, value, font=None) -> int:
+        # Paragraph in a shaded box, as in notes and summaries.
+        font = font or self.regular
+        rows = len(self.wrap(value, width - 40, font))
+        height = rows * self.leading + 30
+        if y + height > self.bottom:
+            return y
+        self.draw.rectangle((x, y, x + width, y + height), fill=int(self.rng.integers(150, 240)))
+        self.paragraph(x + 20, y + 15, width - 40, value, font)
+        return y + height + self.leading
+
+    def band(self, x, y, width, label, font=None) -> int:
+        # Dark band with white text (section headers, table headers).
+        font = font or self.bold
+        height = font.size + 16
+        self.draw.rectangle((x, y, x + width, y + height), fill=int(self.rng.integers(15, 100)))
+        self.write(x + 12, y + 6, self.fit(label, width - 24, font), font, fill=int(self.rng.integers(235, 256)))
+        return y + height + 10
 
     def logo(self, x, y, size):
         rng, fill = self.rng, self.accent
@@ -243,6 +308,9 @@ def header(page: Canvas, kind: str, layout: int) -> int:
                 ("Fiche de réception", "Formulaire de demande", "Bon d’intervention")
             )
         ),
+        "flyer": str(
+            rng.choice(("Fiche produit", "Nouveautés", "Présentation", "Catalogue"))
+        ),
         "contract": str(
             rng.choice(
                 (
@@ -307,11 +375,13 @@ def invoice(page: Canvas, y: int) -> int:
     grid = int(rng.integers(0, 3))  # 0 none, 1 rows, 2 full grid
     zebra = rng.random() < 0.3
     row_height = page.size + int(rng.integers(14, 30))
+    dark = rng.random() < 0.3  # dark header row with white labels
     page.draw.rectangle(
-        (margin, y - 8, right, y + row_height - 8), fill=int(rng.integers(200, 240))
+        (margin, y - 8, right, y + row_height - 8),
+        fill=int(rng.integers(15, 100) if dark else rng.integers(200, 240)),
     )
     for x, label in zip(starts, labels):
-        page.write(x, y, label, page.bold)
+        page.write(x, y, label, page.bold, fill=255 if dark else None)
     total = 0
     top = y - 8
     for row in range(int(rng.integers(3, 14))):
@@ -402,9 +472,17 @@ def letter(page: Canvas, y: int) -> int:
     )
     y += int(1.6 * page.leading)
     justify = rng.random() < 0.7
+    if rng.random() < 0.2:
+        height = int(rng.integers(150, 350))
+        if y + height + 4 * page.leading < page.bottom:
+            page.photo(margin, y, int(rng.integers(300, right - margin)), height)
+            y += height + page.leading
     for _ in range(int(rng.integers(2, 7))):
         if y > page.bottom - 3 * page.leading:
             break
+        if rng.random() < 0.15:
+            y = page.panel(margin, y, right - margin, text.paragraph(rng, (1, 3)))
+            continue
         y = page.paragraph(
             margin, y, right - margin, text.paragraph(rng), justify=justify
         )
@@ -498,19 +576,20 @@ def contract(page: Canvas, y: int) -> int:
     columns = 2 if rng.random() < 0.35 else 1
     width = (right - margin - 40 * (columns - 1)) // columns
     top, column, lowest = y, 0, y
+    bands = rng.random() < 0.3
     for article in range(1, int(rng.integers(4, 11))):
         if y > page.bottom - 4 * page.leading:
             if column + 1 >= columns:
                 break
             column, y = column + 1, top
         x = margin + column * (width + 40)
-        page.write(
-            x,
-            y,
-            page.fit(f"Article {article} · {rng.choice(text.ITEMS)}", width, page.bold),
-            page.bold,
-        )
-        y = page.paragraph(x, y + page.leading, width, text.paragraph(rng, (1, 4)))
+        title = f"Article {article} · {rng.choice(text.ITEMS)}"
+        if bands:
+            y = page.band(x, y, width, title)
+        else:
+            page.write(x, y, page.fit(title, width, page.bold), page.bold)
+            y += page.leading
+        y = page.paragraph(x, y, width, text.paragraph(rng, (1, 4)))
         lowest = max(lowest, y)
     y = lowest + page.leading
     if y + 160 < page.bottom:
@@ -525,14 +604,52 @@ def contract(page: Canvas, y: int) -> int:
     return y
 
 
+def flyer(page: Canvas, y: int) -> int:
+    # Product sheet: pictures with captions, description and price list.
+    rng, margin, right = page.rng, page.margin, page.right
+    width = right - margin
+    count = int(rng.integers(1, 4))
+    gap = 30
+    picture = (width - gap * (count - 1)) // count
+    height = int(rng.integers(220, 560 if count == 1 else 380))
+    for index in range(count):
+        x = margin + index * (picture + gap)
+        page.photo(x, y, picture, height)
+        caption = page.fit(f"Figure {index + 1} · {rng.choice(text.ITEMS)}", picture, page.small)
+        page.write(x, y + height + 10, caption, page.small)
+    y += height + page.leading + 30
+    if rng.random() < 0.5:
+        y = page.band(margin, y, width, str(rng.choice(text.ITEMS)))
+    columns = 2 if rng.random() < 0.5 else 1
+    column_width = (width - 40 * (columns - 1)) // columns
+    lowest = y
+    for column in range(columns):
+        lowest = max(lowest, page.paragraph(margin + column * (column_width + 40), y, column_width, text.paragraph(rng, (2, 4))))
+    y = lowest
+    if rng.random() < 0.4:
+        y = page.panel(margin, y, width, text.paragraph(rng, (1, 2)))
+    for item in rng.choice(text.ITEMS, size=int(rng.integers(2, 7)), replace=False):
+        if y + page.leading > page.bottom:
+            break
+        price = text.amount(rng)
+        label = page.fit(str(item), width - page.regular.getlength(price) - 60)
+        page.write(margin, y, label)
+        dots_start = margin + page.regular.getlength(label) + 15
+        dots_end = right - page.regular.getlength(price) - 15
+        if dots_end > dots_start:
+            page.draw.line((dots_start, y + page.size - 4, dots_end, y + page.size - 4), fill=int(rng.integers(120, 200)), width=1)
+        page.write_right(right, y, price)
+        y += page.leading
+    return y
+
+
 def render_page(
     kind: str, layout: int, rng: np.random.Generator
 ) -> tuple[Image.Image, list[dict]]:
     page = Canvas(rng)
     y = header(page, kind, layout)
-    {"invoice": invoice, "letter": letter, "form": form, "contract": contract}[kind](
-        page, y
-    )
+    kinds = {"invoice": invoice, "letter": letter, "form": form, "contract": contract, "flyer": flyer}
+    kinds[kind](page, y)
     if rng.random() < 0.3:
         page.stamp(
             int(rng.integers(page.margin, WIDTH // 2)),

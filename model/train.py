@@ -1,8 +1,8 @@
 # Train the restoration autoencoder on random crops of full pages. Run from model:
-#   uv run --locked python train.py --data data/v3 --latent-channels 8 --name ae-c8
+#   uv run --locked python train.py --data data/v5 --latent-channels 8 --name ae-c8
 # Several GPUs or machines (e.g. two DGX Spark, one GPU each):
 #   torchrun --nnodes 2 --nproc-per-node 1 --node-rank 0|1 --master-addr <ip of node 0> \
-#       --master-port 29500 train.py --data data/v3 --name ae-c8
+#       --master-port 29500 train.py --data data/v5 --name ae-c8
 import argparse
 import copy
 import json
@@ -124,7 +124,7 @@ def parameter_groups(model, weight_decay):
 
 def main():
     parser = argparse.ArgumentParser(description="Train the SmartDoc autoencoder.")
-    parser.add_argument("--data", type=Path, default=Path("data/v3"))
+    parser.add_argument("--data", type=Path, default=Path("data/v5"))
     parser.add_argument("--name", default="ae")
     parser.add_argument("--latent-channels", type=int, default=8)
     parser.add_argument("--channels", type=int, nargs="+", default=[32, 64, 128])
