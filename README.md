@@ -172,6 +172,18 @@ Le modèle servi par l'API restaure des pages A4 sur 0,25 vCPU et 0,5 Gio. Les a
 
 Sur les pages de magazine DESCAN, la version 1.1.0 préserve mieux les photos que la version 1.0.0. Le scan d'origine reste plus fidèle à la référence sur les trois métriques. Les exemples restaurés montrent des fonds teintés blanchis et une perte de détails dans les photos. Ces paires DESCAN (licence non commerciale) servent uniquement à l'évaluation.
 
+##### Exemples de restauration
+
+Sur cette facture synthétique, le modèle atténue les plis et le fond gris. Le PSNR mesuré sur la page entière passe de 15,06 à 35,69 dB par rapport à la référence.
+
+![Facture synthétique photocopiée, sortie du modèle et référence propre](docs/images/restauration-facture.png)
+
+Sur cette fiche produit synthétique, le texte gagne en contraste et les taches claires sur les illustrations s'estompent. Les contours fins des illustrations restent flous.
+
+![Fiche produit synthétique dégradée et sortie du modèle](docs/images/restauration-fiche-produit.png)
+
+##### Latence et mémoire
+
 Mesures de bout en bout dans le conteneur de l'API (0,25 vCPU, 512 Mo, 1 thread), avec la version 1.1.0 :
 
 | Image | `inference_ms` |
